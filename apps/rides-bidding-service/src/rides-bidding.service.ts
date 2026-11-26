@@ -1,7 +1,7 @@
 import { HttpStatus, Inject, Injectable } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { ClientProxy } from '@nestjs/microservices';
-import { DriverStatus, OfferStatus, PaymentMethod, RideStatus, SafetyAlertType } from '@prisma/client';
+import { DriverStatus, OfferStatus, PaymentMethod, RideStatus } from '@prisma/client';
 import { randomInt } from 'crypto';
 import {
   CreateRideDto,
@@ -64,9 +64,10 @@ export class RidesBiddingService {
     }
 
     let suggestedFareMxn = dto.suggestedFareMxn ?? 50;
+    let distanceKm: number | null = null;
     if (dto.destLat !== undefined && dto.destLng !== undefined) {
-      const distKm = calculateHaversineKm(dto.pickupLat, dto.pickupLng, dto.destLat, dto.destLng);
-      const fare = calculateFairFare(distKm);
+      distanceKm = calculateHaversineKm(dto.pickupLat, dto.pickupLng, dto.destLat, dto.destLng);
+      const fare = calculateFairFare(distanceKm);
       suggestedFareMxn = dto.suggestedFareMxn ?? fare.suggestedFareMxn;
     }
 
@@ -82,6 +83,7 @@ export class RidesBiddingService {
         destAddress: dto.destAddress,
         destLat: dto.destLat,
         destLng: dto.destLng,
+        distanceKm,
         suggestedFareMxn,
         paymentMethod: dto.paymentMethod ?? PaymentMethod.CASH,
         pinCode,
@@ -255,6 +257,7 @@ export class RidesBiddingService {
           driverId: offer.driverId,
           agreedFareMxn: offer.offeredPriceMxn,
           status: RideStatus.APPROACHING_PICKUP,
+          acceptedAt: new Date(),
         },
       });
 
@@ -322,12 +325,15 @@ export class RidesBiddingService {
       throwRpcHttpError(HttpStatus.BAD_REQUEST, 'No se puede cambiar destino en un viaje cerrado');
     }
 
+    const distanceKm = calculateHaversineKm(ride.pickupLat, ride.pickupLng, dto.destLat, dto.destLng);
+
     const updated = await this.prisma.ride.update({
       where: { id: rideId },
       data: {
         destAddress: dto.destAddress,
         destLat: dto.destLat,
         destLng: dto.destLng,
+        distanceKm,
       },
     });
 
@@ -409,9 +415,9 @@ export class RidesBiddingService {
           },
         });
 
-        await tx.safetyAlert.updateMany({
-          where: { rideId: ride.id, type: SafetyAlertType.SHARE_LINK },
-          data: { expiresAt: new Date() },
+        await tx.rideShareLink.updateMany({
+          where: { rideId: ride.id, revokedAt: null },
+          data: { revokedAt: new Date() },
         });
       }
 
@@ -466,9 +472,14 @@ export class RidesBiddingService {
         data: {
           status: RideStatus.CANCELLED,
           cancelReason: payload.cancelReason,
-          cancelledBy: payload.userId,
+          cancelledBy: isPassenger ? 'PASSENGER' : 'DRIVER',
           cancelledAt: new Date(),
         },
+      });
+
+      await tx.rideShareLink.updateMany({
+        where: { rideId: ride.id, revokedAt: null },
+        data: { revokedAt: new Date() },
       });
 
       await tx.rideOffer.updateMany({

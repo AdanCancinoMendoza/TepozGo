@@ -7,7 +7,7 @@ datasource db {
   provider   = "postgresql"
   url        = env("DATABASE_URL")
   directUrl  = env("DIRECT_URL")
-  extensions = [postgis]
+  extensions = [postgis, pgcrypto]
 }
 
 enum AuthProvider {
@@ -51,40 +51,47 @@ enum OfferStatus {
   EXPIRED
 }
 
-enum SafetyAlertType {
+enum SafetyCategory {
   SOS
-  SHARE_LINK
-  LOST_ITEM
-  INCIDENT
+  REPORT
+}
+
+enum SafetyEventStatus {
+  OPEN
+  IN_REVIEW
+  RESOLVED
 }
 
 model User {
   id                  String       @id @default(uuid()) @db.Uuid
-  name                String
-  email               String?      @unique
-  phone               String?      @unique
+  name                String       @db.VarChar(100)
+  email               String?      @unique @db.VarChar(120)
+  phone               String?      @unique @db.VarChar(20)
   passwordHash        String?      @map("password_hash")
   authProvider        AuthProvider @default(LOCAL) @map("auth_provider")
+  googleSub           String?      @unique @map("google_sub") @db.VarChar(128)
   role                UserRole     @default(PASSENGER)
-  isAdult             Boolean      @default(false) @map("is_adult")
-  residency           String?
-  emergencyContact    String?      @map("emergency_contact")
-  policyVersion       String?      @map("policy_version")
-  policyAcceptedAt    DateTime?    @map("policy_accepted_at")
+  isAdult             Boolean      @default(true) @map("is_adult")
+  residency           String?      @db.VarChar(100)
+  emergencyContact    String?      @map("emergency_contact") @db.VarChar(100)
+  avatarUrl           String?      @map("avatar_url")
+  policyVersion       String       @default("1.0.0") @map("policy_version") @db.VarChar(30)
+  policyAcceptedAt    DateTime     @default(now()) @map("policy_accepted_at")
   cancellationStrikes Int          @default(0) @map("cancellation_strikes")
   suspendedUntil      DateTime?    @map("suspended_until")
   fcmToken            String?      @map("fcm_token")
   createdAt           DateTime     @default(now()) @map("created_at")
   updatedAt           DateTime     @updatedAt @map("updated_at")
 
-  driver            Driver?
-  savedPlaces       SavedPlace[]
-  passengerRides    Ride[]         @relation("PassengerRides")
-  sentMessages      RideMessage[]  @relation("SentMessages")
-  ratingsGiven      RideRating[]   @relation("RatingsGiven")
-  ratingsReceived   RideRating[]   @relation("RatingsReceived")
-  safetyAlerts      SafetyAlert[]
-  refreshTokens     RefreshToken[]
+  driver          Driver?
+  savedPlaces     SavedPlace[]
+  passengerRides  Ride[]          @relation("PassengerRides")
+  sentMessages    RideMessage[]   @relation("SentMessages")
+  ratingsGiven    RideRating[]    @relation("RatingsGiven")
+  ratingsReceived RideRating[]    @relation("RatingsReceived")
+  shareLinks      RideShareLink[]
+  safetyEvents    SafetyEvent[]
+  refreshTokens   RefreshToken[]
 
   @@map("users")
 }
@@ -106,8 +113,8 @@ model RefreshToken {
 model SavedPlace {
   id        String                                 @id @default(uuid()) @db.Uuid
   userId    String                                 @map("user_id") @db.Uuid
-  key       String                                 // e.g. "home", "work", "custom_1"
-  title     String
+  key       String                                 @db.VarChar(30)
+  title     String                                 @db.VarChar(80)
   address   String
   lat       Float
   lng       Float
@@ -123,20 +130,26 @@ model SavedPlace {
 }
 
 model Driver {
-  id              String       @id @default(uuid()) @db.Uuid
-  userId          String       @unique @map("user_id") @db.Uuid
-  taxiNumber      String       @unique @map("taxi_number")
-  concessionPlate String       @unique @map("concession_plate")
-  vehicleModel    String       @map("vehicle_model")
-  driverPhotoUrl  String?      @map("driver_photo_url")
-  taxiPhotoUrl    String?      @map("taxi_photo_url")
-  documentsMeta   Json?        @map("documents_meta")
-  ratingAvg       Float        @default(5.0) @map("rating_avg")
-  completedTrips  Int          @default(0) @map("completed_trips")
-  status          DriverStatus @default(OFFLINE)
-  verifiedAt      DateTime?    @map("verified_at")
-  joinedAt        DateTime     @default(now()) @map("joined_at")
-  updatedAt       DateTime     @updatedAt @map("updated_at")
+  id                String                                 @id @default(uuid()) @db.Uuid
+  userId            String                                 @unique @map("user_id") @db.Uuid
+  taxiNumber        String                                 @unique @map("taxi_number") @db.VarChar(40)
+  concessionPlate   String                                 @unique @map("concession_plate") @db.VarChar(30)
+  vehicleModel      String                                 @map("vehicle_model") @db.VarChar(80)
+  driverPhotoUrl    String?                                @map("driver_photo_url")
+  taxiPhotoUrl      String?                                @map("taxi_photo_url")
+  documentsMeta     Json?                                  @map("documents_meta")
+  ratingAvg         Float                                  @default(5.0) @map("rating_avg")
+  completedTrips    Int                                    @default(0) @map("completed_trips")
+  status            DriverStatus                           @default(OFFLINE)
+  isVerified        Boolean                                @default(false) @map("is_verified")
+  verifiedAt        DateTime?                              @map("verified_at")
+  currentLat        Float?                                 @map("current_lat")
+  currentLng        Float?                                 @map("current_lng")
+  currentBearing    Float?                                 @map("current_bearing")
+  currentGeom       Unsupported("geography(Point, 4326)")? @map("current_geom")
+  locationUpdatedAt DateTime?                              @map("location_updated_at")
+  createdAt         DateTime                               @default(now()) @map("created_at")
+  updatedAt         DateTime                               @updatedAt @map("updated_at")
 
   user   User        @relation(fields: [userId], references: [id], onDelete: Cascade)
   rides  Ride[]      @relation("DriverRides")
@@ -151,7 +164,7 @@ model Ride {
   passengerId      String                                 @map("passenger_id") @db.Uuid
   driverId         String?                                @map("driver_id") @db.Uuid
   pickupAddress    String                                 @map("pickup_address")
-  pickupReference  String?                                @map("pickup_reference")
+  pickupReference  String?                                @map("pickup_reference") @db.VarChar(120)
   pickupLat        Float                                  @map("pickup_lat")
   pickupLng        Float                                  @map("pickup_lng")
   pickupGeom       Unsupported("geography(Point, 4326)")? @map("pickup_geom")
@@ -159,27 +172,30 @@ model Ride {
   destLat          Float?                                 @map("dest_lat")
   destLng          Float?                                 @map("dest_lng")
   destGeom         Unsupported("geography(Point, 4326)")? @map("dest_geom")
+  distanceKm       Decimal?                               @map("distance_km") @db.Decimal(8, 2)
   suggestedFareMxn Decimal                                @map("suggested_fare_mxn") @db.Decimal(10, 2)
   agreedFareMxn    Decimal?                               @map("agreed_fare_mxn") @db.Decimal(10, 2)
   paymentMethod    PaymentMethod                          @default(CASH) @map("payment_method")
-  pinCode          String                                 @map("pin_code") @db.VarChar(4)
+  pinCode          String                                 @map("pin_code") @db.Char(4)
   status           RideStatus                             @default(SEARCHING)
   cancelReason     String?                                @map("cancel_reason")
-  cancelledBy      String?                                @map("cancelled_by") @db.Uuid
+  cancelledBy      String?                                @map("cancelled_by") @db.VarChar(20)
   createdAt        DateTime                               @default(now()) @map("created_at")
+  acceptedAt       DateTime?                              @map("accepted_at")
   arrivedAt        DateTime?                              @map("arrived_at")
   startedAt        DateTime?                              @map("started_at")
   completedAt      DateTime?                              @map("completed_at")
   cancelledAt      DateTime?                              @map("cancelled_at")
 
-  passenger    User          @relation("PassengerRides", fields: [passengerId], references: [id])
-  driver       Driver?       @relation("DriverRides", fields: [driverId], references: [id])
+  passenger    User            @relation("PassengerRides", fields: [passengerId], references: [id])
+  driver       Driver?         @relation("DriverRides", fields: [driverId], references: [id])
   offers       RideOffer[]
   messages     RideMessage[]
   ratings      RideRating[]
-  safetyAlerts SafetyAlert[]
+  shareLinks   RideShareLink[]
+  safetyEvents SafetyEvent[]
 
-  @@index([passengerId, status])
+  @@index([passengerId, createdAt(sort: Desc)])
   @@index([driverId, status])
   @@index([status, createdAt])
   @@map("rides")
@@ -191,7 +207,7 @@ model RideOffer {
   driverId        String      @map("driver_id") @db.Uuid
   offeredPriceMxn Decimal     @map("offered_price_mxn") @db.Decimal(10, 2)
   etaMinutes      Int         @map("eta_minutes")
-  note            String?
+  note            String?     @db.VarChar(140)
   status          OfferStatus @default(PENDING)
   expiresAt       DateTime    @map("expires_at")
   createdAt       DateTime    @default(now()) @map("created_at")
@@ -214,7 +230,7 @@ model RideMessage {
   ride   Ride @relation(fields: [rideId], references: [id], onDelete: Cascade)
   sender User @relation("SentMessages", fields: [senderId], references: [id], onDelete: Cascade)
 
-  @@index([rideId, createdAt])
+  @@index([rideId, createdAt(sort: Asc)])
   @@map("ride_messages")
 }
 
@@ -223,7 +239,7 @@ model RideRating {
   rideId     String   @map("ride_id") @db.Uuid
   fromUserId String   @map("from_user_id") @db.Uuid
   toUserId   String   @map("to_user_id") @db.Uuid
-  stars      Int
+  stars      Int      @db.SmallInt
   tags       String[] @default([])
   comment    String?
   createdAt  DateTime @default(now()) @map("created_at")
@@ -237,23 +253,40 @@ model RideRating {
   @@map("ride_ratings")
 }
 
-model SafetyAlert {
+model RideShareLink {
+  id         String    @id @default(uuid()) @db.Uuid
+  rideId     String    @map("ride_id") @db.Uuid
+  createdBy  String    @map("created_by") @db.Uuid
+  shareToken String    @unique @map("share_token") @db.VarChar(64)
+  expiresAt  DateTime  @map("expires_at")
+  revokedAt  DateTime? @map("revoked_at")
+  createdAt  DateTime  @default(now()) @map("created_at")
+
+  ride Ride @relation(fields: [rideId], references: [id], onDelete: Cascade)
+  user User @relation(fields: [createdBy], references: [id], onDelete: Cascade)
+
+  @@index([rideId])
+  @@index([shareToken])
+  @@map("ride_share_links")
+}
+
+model SafetyEvent {
   id          String                                 @id @default(uuid()) @db.Uuid
   rideId      String?                                @map("ride_id") @db.Uuid
   userId      String                                 @map("user_id") @db.Uuid
-  type        SafetyAlertType
+  category    SafetyCategory
+  type        String                                 @db.VarChar(50)
   description String?
   lat         Float?
   lng         Float?
   geom        Unsupported("geography(Point, 4326)")?
-  shareToken  String?                                @unique @map("share_token")
-  expiresAt   DateTime?                              @map("expires_at")
+  status      SafetyEventStatus                      @default(OPEN)
   createdAt   DateTime                               @default(now()) @map("created_at")
 
   ride Ride? @relation(fields: [rideId], references: [id], onDelete: SetNull)
   user User  @relation(fields: [userId], references: [id], onDelete: Cascade)
 
-  @@index([rideId, type])
-  @@index([shareToken])
-  @@map("safety_alerts")
+  @@index([rideId, category])
+  @@index([status, createdAt])
+  @@map("safety_events")
 }

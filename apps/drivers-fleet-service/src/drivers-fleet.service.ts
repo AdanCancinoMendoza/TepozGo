@@ -17,7 +17,7 @@ export class DriversFleetService {
     private readonly prisma: PrismaService,
     private readonly redis: RedisService,
     private readonly storage: SupabaseStorageService,
-  ) {}
+  ) { }
 
   async registerDriver(userId: string, dto: RegisterDriverDto) {
     const existing = await this.prisma.driver.findFirst({
@@ -117,7 +117,7 @@ export class DriversFleetService {
 
     return this.prisma.driver.update({
       where: { id: driverId },
-      data: { verifiedAt: new Date() },
+      data: { isVerified: true, verifiedAt: new Date() },
     });
   }
 
@@ -162,8 +162,8 @@ export class DriversFleetService {
       ratingAvg: driver.ratingAvg,
       completedTrips: driver.completedTrips,
       status: driver.status,
-      verified: Boolean(driver.verifiedAt),
-      joinedAt: driver.joinedAt,
+      isVerified: driver.isVerified,
+      createdAt: driver.createdAt,
       phone,
     };
   }

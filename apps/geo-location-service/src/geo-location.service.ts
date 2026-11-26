@@ -55,6 +55,23 @@ export class GeoLocationService {
       rideId: payload.rideId ?? null,
     });
 
+    // Sincronizar última posición en PostGIS (máx. cada 15 s por chofer para no saturar Postgres)
+    const dbSyncKey = `driver:db_sync:${payload.driverId}`;
+    const shouldSyncDb = await this.redis.client.set(dbSyncKey, '1', 'EX', 15, 'NX');
+    if (shouldSyncDb === 'OK') {
+      void this.prisma.driver
+        .update({
+          where: { id: payload.driverId },
+          data: {
+            currentLat: payload.lat,
+            currentLng: payload.lng,
+            currentBearing: payload.bearing ?? 0,
+            locationUpdatedAt: new Date(now),
+          },
+        })
+        .catch(() => undefined);
+    }
+
     // Buscar viaje activo si no vino explícito para emitir movimiento fluido en mapa 3D
     const activeRide = payload.rideId
       ? await this.prisma.ride.findUnique({

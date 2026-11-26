@@ -61,16 +61,33 @@ export class AuthUsersService {
       throwRpcHttpError(HttpStatus.UNAUTHORIZED, 'El token de Google no contiene email');
     }
 
-    let user = await this.prisma.user.findUnique({ where: { email: payload.email } });
+    let user = await this.prisma.user.findFirst({
+      where: {
+        OR: [
+          ...(payload.sub ? [{ googleSub: payload.sub }] : []),
+          { email: payload.email.toLowerCase() },
+        ],
+      },
+    });
     if (!user) {
       user = await this.prisma.user.create({
         data: {
           name: payload.name || payload.email.split('@')[0],
-          email: payload.email,
+          email: payload.email.toLowerCase(),
+          googleSub: payload.sub,
+          avatarUrl: payload.picture,
           authProvider: AuthProvider.GOOGLE,
           isAdult: true,
           policyVersion: this.config.get<string>('CURRENT_POLICY_VERSION', '1.0.0'),
           policyAcceptedAt: new Date(),
+        },
+      });
+    } else if (!user.googleSub && payload.sub) {
+      user = await this.prisma.user.update({
+        where: { id: user.id },
+        data: {
+          googleSub: payload.sub,
+          avatarUrl: user.avatarUrl ?? payload.picture,
         },
       });
     }
@@ -254,6 +271,7 @@ export class AuthUsersService {
         ...(dto.phone !== undefined ? { phone: dto.phone } : {}),
         ...(dto.residency !== undefined ? { residency: dto.residency } : {}),
         ...(dto.emergencyContact !== undefined ? { emergencyContact: dto.emergencyContact } : {}),
+        ...(dto.avatarUrl !== undefined ? { avatarUrl: dto.avatarUrl } : {}),
       },
     });
 

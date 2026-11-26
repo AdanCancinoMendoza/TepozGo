@@ -1,7 +1,7 @@
 import { HttpStatus, Inject, Injectable } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { ClientProxy } from '@nestjs/microservices';
-import { RideStatus, SafetyAlertType } from '@prisma/client';
+import { RideStatus, SafetyCategory, SafetyEventStatus } from '@prisma/client';
 import { randomBytes } from 'crypto';
 import {
   CreateSafetyReportDto,
@@ -116,14 +116,13 @@ export class ChatSafetyService {
       throwRpcHttpError(HttpStatus.BAD_REQUEST, 'No se puede compartir un viaje finalizado');
     }
 
-    const shareToken = randomBytes(20).toString('hex');
+    const shareToken = randomBytes(24).toString('hex');
     const expiresAt = new Date(Date.now() + 6 * 60 * 60 * 1000);
 
-    const alert = await this.prisma.safetyAlert.create({
+    const link = await this.prisma.rideShareLink.create({
       data: {
         rideId: ride.id,
-        userId,
-        type: SafetyAlertType.SHARE_LINK,
+        createdBy: userId,
         shareToken,
         expiresAt,
       },
@@ -131,14 +130,14 @@ export class ChatSafetyService {
 
     const baseUrl = this.config.get<string>('PUBLIC_SHARE_BASE_URL', 'https://tepozgo.app/track');
     return {
-      shareToken: alert.shareToken,
-      shareUrl: `${baseUrl}/${alert.shareToken}`,
-      expiresAt: alert.expiresAt,
+      shareToken: link.shareToken,
+      shareUrl: `${baseUrl}/${link.shareToken}`,
+      expiresAt: link.expiresAt,
     };
   }
 
   async getSharedRide(token: string) {
-    const alert = await this.prisma.safetyAlert.findUnique({
+    const link = await this.prisma.rideShareLink.findUnique({
       where: { shareToken: token },
       include: {
         ride: {
@@ -150,37 +149,38 @@ export class ChatSafetyService {
       },
     });
 
-    if (!alert || !alert.ride) {
+    if (!link || !link.ride) {
       throwRpcHttpError(HttpStatus.NOT_FOUND, 'Enlace de seguimiento no válido');
     }
 
     const expired =
-      (alert.expiresAt && alert.expiresAt < new Date()) ||
-      alert.ride.status === RideStatus.COMPLETED ||
-      alert.ride.status === RideStatus.CANCELLED;
+      Boolean(link.revokedAt) ||
+      link.expiresAt < new Date() ||
+      link.ride.status === RideStatus.COMPLETED ||
+      link.ride.status === RideStatus.CANCELLED;
 
     if (expired) {
       throwRpcHttpError(HttpStatus.GONE, 'Este enlace de viaje en vivo ha expirado');
     }
 
-    const liveLocation = alert.ride.driverId
-      ? await this.redis.getDriverLocation(alert.ride.driverId)
+    const liveLocation = link.ride.driverId
+      ? await this.redis.getDriverLocation(link.ride.driverId)
       : null;
 
     return {
-      rideId: alert.ride.id,
-      status: alert.ride.status,
-      passengerName: alert.ride.passenger.name,
-      pickupAddress: alert.ride.pickupAddress,
-      destAddress: alert.ride.destAddress,
-      driver: alert.ride.driver
+      rideId: link.ride.id,
+      status: link.ride.status,
+      passengerName: link.ride.passenger.name,
+      pickupAddress: link.ride.pickupAddress,
+      destAddress: link.ride.destAddress,
+      driver: link.ride.driver
         ? {
-            name: alert.ride.driver.user.name,
-            taxiNumber: alert.ride.driver.taxiNumber,
-            concessionPlate: alert.ride.driver.concessionPlate,
-            vehicleModel: alert.ride.driver.vehicleModel,
-            driverPhotoUrl: alert.ride.driver.driverPhotoUrl,
-            taxiPhotoUrl: alert.ride.driver.taxiPhotoUrl,
+            name: link.ride.driver.user.name,
+            taxiNumber: link.ride.driver.taxiNumber,
+            concessionPlate: link.ride.driver.concessionPlate,
+            vehicleModel: link.ride.driver.vehicleModel,
+            driverPhotoUrl: link.ride.driver.driverPhotoUrl,
+            taxiPhotoUrl: link.ride.driver.taxiPhotoUrl,
           }
         : null,
       liveLocation,
@@ -200,19 +200,21 @@ export class ChatSafetyService {
         })
       : null;
 
-    const alert = await this.prisma.safetyAlert.create({
+    const event = await this.prisma.safetyEvent.create({
       data: {
         rideId: dto.rideId,
         userId,
-        type: SafetyAlertType.SOS,
+        category: SafetyCategory.SOS,
+        type: 'SOS',
         description: dto.description ?? 'Botón SOS activado',
         lat: dto.lat,
         lng: dto.lng,
+        status: SafetyEventStatus.OPEN,
       },
     });
 
     this.notificationsClient.emit(NOTIFICATION_EVENTS.SAFETY_SOS_TRIGGERED, {
-      alertId: alert.id,
+      eventId: event.id,
       user,
       coords: { lat: dto.lat, lng: dto.lng },
       ride: ride
@@ -225,18 +227,20 @@ export class ChatSafetyService {
         : null,
     });
 
-    return alert;
+    return event;
   }
 
   async createReport(userId: string, dto: CreateSafetyReportDto) {
-    return this.prisma.safetyAlert.create({
+    return this.prisma.safetyEvent.create({
       data: {
         rideId: dto.rideId,
         userId,
-        type: dto.type === 'LOST_ITEM' ? SafetyAlertType.LOST_ITEM : SafetyAlertType.INCIDENT,
+        category: SafetyCategory.REPORT,
+        type: dto.type.trim().toUpperCase(),
         description: dto.description,
         lat: dto.lat,
         lng: dto.lng,
+        status: SafetyEventStatus.OPEN,
       },
     });
   }

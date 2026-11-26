@@ -128,6 +128,11 @@ export class UpdateProfileDto {
   @IsOptional()
   @IsString()
   emergencyContact?: string;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  avatarUrl?: string;
 }
 
 export class SavedPlaceItemDto {

@@ -1,7 +1,5 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
-import { SafetyAlertType } from '@prisma/client';
 import {
-  IsIn,
   IsLatitude,
   IsLongitude,
   IsNotEmpty,
@@ -46,9 +44,11 @@ export class CreateSafetyReportDto {
   @IsUUID()
   rideId?: string;
 
-  @ApiProperty({ enum: [SafetyAlertType.LOST_ITEM, SafetyAlertType.INCIDENT] })
-  @IsIn([SafetyAlertType.LOST_ITEM, SafetyAlertType.INCIDENT])
-  type!: 'LOST_ITEM' | 'INCIDENT';
+  @ApiProperty({ example: 'LOST_ITEM', description: 'LOST_ITEM, OVERCHARGE, BEHAVIOR, INCIDENT, etc.' })
+  @IsString()
+  @IsNotEmpty()
+  @MaxLength(50)
+  type!: string;
 
   @ApiProperty({ example: 'Olvidé mi mochila negra en el asiento trasero' })
   @IsString()
