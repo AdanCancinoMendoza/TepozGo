@@ -1,0 +1,84 @@
+import { Injectable, Logger, OnModuleInit } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
+import * as admin from 'firebase-admin';
+import { PrismaService } from '@app/database';
+
+@Injectable()
+export class NotificationsService implements OnModuleInit {
+  private readonly logger = new Logger(NotificationsService.name);
+  private fcmReady = false;
+
+  constructor(
+    private readonly config: ConfigService,
+    private readonly prisma: PrismaService,
+  ) {}
+
+  onModuleInit(): void {
+    const projectId = this.config.get<string>('FIREBASE_PROJECT_ID');
+    const clientEmail = this.config.get<string>('FIREBASE_CLIENT_EMAIL');
+    const privateKey = this.config.get<string>('FIREBASE_PRIVATE_KEY')?.replace(/\\n/g, '\n');
+
+    if (projectId && clientEmail && privateKey) {
+      if (admin.apps.length === 0) {
+        admin.initializeApp({
+          credential: admin.credential.cert({ projectId, clientEmail, privateKey }),
+        });
+      }
+      this.fcmReady = true;
+      this.logger.log('Firebase Admin SDK (FCM) inicializado correctamente.');
+    } else {
+      this.logger.warn(
+        'Credenciales FIREBASE_* no configuradas; notificaciones push en modo log local.',
+      );
+    }
+  }
+
+  async sendPushToUser(
+    userId: string,
+    title: string,
+    body: string,
+    data: Record<string, string> = {},
+  ): Promise<void> {
+    const user = await this.prisma.user.findUnique({
+      where: { id: userId },
+      select: { fcmToken: true },
+    });
+
+    if (!user?.fcmToken) {
+      this.logger.debug(`Usuario ${userId} sin fcmToken registrado; se omite push.`);
+      return;
+    }
+
+    if (!this.fcmReady) {
+      this.logger.log(`[FCM MOCK] -> user=${userId} | "${title}": ${body}`);
+      return;
+    }
+
+    try {
+      await admin.messaging().send({
+        token: user.fcmToken,
+        notification: { title, body },
+        data,
+        android: {
+          priority: 'high',
+          notification: { channelId: 'tepozgo_rides' },
+        },
+      });
+    } catch (err) {
+      this.logger.error(`Error enviando push FCM a ${userId}: ${(err as Error).message}`);
+    }
+  }
+
+  async sendOtpSms(phone: string, code: string, ttlSeconds: number): Promise<void> {
+    const provider = this.config.get<string>('OTP_PROVIDER', 'mock');
+    if (provider === 'mock') {
+      this.logger.log(
+        `[OTP MOCK] Código para ${phone}: ${code} (expira en ${ttlSeconds}s)`,
+      );
+      return;
+    }
+
+    // Punto de integración listo para Twilio / WhatsApp Cloud API / Vonage
+    this.logger.log(`Enviando OTP vía proveedor=${provider} a ${phone}`);
+  }
+}

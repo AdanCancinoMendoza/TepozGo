@@ -1,0 +1,81 @@
+# ==============================================================================
+# Render Blueprint - TepozGo Backend
+# Fase 1 (Gratis / MVP): 1 Web Service en modo híbrido (EMBED_CORE_SERVICES=true)
+#   + Keep-Alive automático cada 10 min en /health/ping + Upstash Redis + Supabase.
+# Fase 2 (Escala): cambia EMBED_CORE_SERVICES a "false" y descomenta los workers
+#   (core-services o microservicios individuales) sin reescribir código.
+# ==============================================================================
+services:
+  - type: web
+    name: tepozgo-api-gateway
+    runtime: docker
+    plan: free
+    healthCheckPath: /health/ping
+    dockerContext: .
+    dockerfilePath: ./Dockerfile
+    dockerBuildArgs:
+      APP_NAME: api-gateway
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: PORT
+        value: '3000'
+      - key: EMBED_CORE_SERVICES
+        value: 'true'
+      - key: KEEP_ALIVE_ENABLED
+        value: 'true'
+      - key: KEEP_ALIVE_INTERVAL_MINUTES
+        value: '10'
+      - key: DATABASE_URL
+        sync: false
+      - key: DIRECT_URL
+        sync: false
+      - key: REDIS_URL
+        sync: false
+      - key: SUPABASE_URL
+        sync: false
+      - key: SUPABASE_PUBLISHABLE_KEY
+        sync: false
+      - key: SUPABASE_SERVICE_ROLE_KEY
+        sync: false
+      - key: JWT_ACCESS_SECRET
+        sync: false
+      - key: JWT_REFRESH_SECRET
+        sync: false
+      - key: CORS_ORIGINS
+        value: '*'
+      - key: GOOGLE_CLIENT_ID
+        sync: false
+      - key: FIREBASE_PROJECT_ID
+        sync: false
+      - key: FIREBASE_CLIENT_EMAIL
+        sync: false
+      - key: FIREBASE_PRIVATE_KEY
+        sync: false
+
+  # Fase 2 (descomenta cuando separes EMBED_CORE_SERVICES=false en Starter):
+  # - type: worker
+  #   name: tepozgo-core-services
+  #   runtime: docker
+  #   plan: starter
+  #   dockerContext: .
+  #   dockerfilePath: ./Dockerfile
+  #   dockerBuildArgs:
+  #     APP_NAME: core-services
+  #   envVars:
+  #     - key: NODE_ENV
+  #       value: production
+  #     - key: DATABASE_URL
+  #       sync: false
+  #     - key: DIRECT_URL
+  #       sync: false
+  #     - key: REDIS_URL
+  #       sync: false
+  #     - key: SUPABASE_URL
+  #       sync: false
+  #     - key: SUPABASE_SERVICE_ROLE_KEY
+  #       sync: false
+  #     - key: JWT_ACCESS_SECRET
+  #       sync: false
+  #     - key: JWT_REFRESH_SECRET
+  #       sync: false

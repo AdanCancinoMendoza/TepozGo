@@ -1,0 +1,122 @@
+services:
+  redis:
+    image: redis:7-alpine
+    container_name: tepozgo-redis
+    ports:
+      - '6379:6379'
+    command: redis-server --appendonly yes
+    healthcheck:
+      test: ['CMD', 'redis-cli', 'ping']
+      interval: 5s
+      timeout: 3s
+      retries: 5
+
+  api-gateway:
+    build:
+      context: .
+      args:
+        APP_NAME: api-gateway
+    container_name: tepozgo-api-gateway
+    env_file:
+      - .env
+    environment:
+      REDIS_URL: redis://redis:6379
+      PORT: 3000
+    ports:
+      - '3000:3000'
+    depends_on:
+      redis:
+        condition: service_healthy
+
+  # Perfil por defecto "full": los 6 microservicios aislados (arquitectura real completa)
+  auth-users-service:
+    profiles: ['full']
+    build:
+      context: .
+      args:
+        APP_NAME: auth-users-service
+    env_file: [.env]
+    environment:
+      REDIS_URL: redis://redis:6379
+    depends_on:
+      redis:
+        condition: service_healthy
+
+  drivers-fleet-service:
+    profiles: ['full']
+    build:
+      context: .
+      args:
+        APP_NAME: drivers-fleet-service
+    env_file: [.env]
+    environment:
+      REDIS_URL: redis://redis:6379
+    depends_on:
+      redis:
+        condition: service_healthy
+
+  geo-location-service:
+    profiles: ['full']
+    build:
+      context: .
+      args:
+        APP_NAME: geo-location-service
+    env_file: [.env]
+    environment:
+      REDIS_URL: redis://redis:6379
+    depends_on:
+      redis:
+        condition: service_healthy
+
+  rides-bidding-service:
+    profiles: ['full']
+    build:
+      context: .
+      args:
+        APP_NAME: rides-bidding-service
+    env_file: [.env]
+    environment:
+      REDIS_URL: redis://redis:6379
+    depends_on:
+      redis:
+        condition: service_healthy
+
+  chat-safety-service:
+    profiles: ['full']
+    build:
+      context: .
+      args:
+        APP_NAME: chat-safety-service
+    env_file: [.env]
+    environment:
+      REDIS_URL: redis://redis:6379
+    depends_on:
+      redis:
+        condition: service_healthy
+
+  notifications-service:
+    profiles: ['full']
+    build:
+      context: .
+      args:
+        APP_NAME: notifications-service
+    env_file: [.env]
+    environment:
+      REDIS_URL: redis://redis:6379
+    depends_on:
+      redis:
+        condition: service_healthy
+
+  # Perfil "compact" (simula el despliegue económico de 2 contenedores en Render)
+  core-services:
+    profiles: ['compact']
+    build:
+      context: .
+      args:
+        APP_NAME: core-services
+    env_file: [.env]
+    environment:
+      REDIS_URL: redis://redis:6379
+    depends_on:
+      redis:
+        condition: service_healthy
