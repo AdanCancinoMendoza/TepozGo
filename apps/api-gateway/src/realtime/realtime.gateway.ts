@@ -10,6 +10,7 @@ import {
   WebSocketGateway,
   WebSocketServer,
 } from '@nestjs/websockets';
+import { DriverStatus, UserRole } from '@prisma/client';
 import { Server, Socket } from 'socket.io';
 import {
   AuthenticatedUser,
@@ -27,9 +28,12 @@ import { PrismaService } from '@app/database';
 import { RedisService } from '@app/redis';
 
 interface RealtimeBridgeEnvelope {
-  room: string;
-  event: string;
-  data: unknown;
+  action?: 'emit' | 'join_room' | 'leave_room';
+  room?: string;
+  targetRoom?: string;
+  exceptRoom?: string;
+  event?: string;
+  data?: unknown;
 }
 
 @WebSocketGateway({ namespace: '/realtime' })
@@ -55,8 +59,20 @@ export class RealtimeGateway
       if (channel !== REALTIME_CHANNEL) return;
       try {
         const envelope = JSON.parse(rawMessage) as RealtimeBridgeEnvelope;
+        if (envelope.action === 'join_room' && envelope.targetRoom && envelope.room) {
+          this.server.in(envelope.targetRoom).socketsJoin(envelope.room);
+          return;
+        }
+        if (envelope.action === 'leave_room' && envelope.targetRoom && envelope.room) {
+          this.server.in(envelope.targetRoom).socketsLeave(envelope.room);
+          return;
+        }
         if (envelope.room && envelope.event) {
-          this.server.to(envelope.room).emit(envelope.event, envelope.data);
+          if (envelope.exceptRoom) {
+            this.server.to(envelope.room).except(envelope.exceptRoom).emit(envelope.event, envelope.data);
+          } else {
+            this.server.to(envelope.room).emit(envelope.event, envelope.data);
+          }
         }
       } catch (err) {
         this.logger.error(`Error parseando evento realtime Redis: ${(err as Error).message}`);
@@ -89,15 +105,35 @@ export class RealtimeGateway
         phone: payload.phone ?? null,
       };
 
-      client.data.user = user;
       await client.join(SOCKET_ROOMS.user(user.userId));
 
-      if (user.driverId) {
-        await client.join(SOCKET_ROOMS.driver(user.driverId));
-        await client.join(SOCKET_ROOMS.driversAvailable());
+      if (user.role === UserRole.DRIVER || user.driverId) {
+        const driver = user.driverId
+          ? await this.prisma.driver.findUnique({
+              where: { id: user.driverId },
+              select: { id: true, isOnline: true, isAvailable: true, status: true },
+            })
+          : await this.prisma.driver.findUnique({
+              where: { userId: user.userId },
+              select: { id: true, isOnline: true, isAvailable: true, status: true },
+            });
+
+        if (driver) {
+          user.driverId = driver.id;
+          await client.join(SOCKET_ROOMS.driver(driver.id));
+          if (
+            (driver.isOnline && driver.isAvailable) ||
+            driver.status === DriverStatus.AVAILABLE
+          ) {
+            await client.join(SOCKET_ROOMS.driversOnline());
+          }
+        }
       }
 
-      this.logger.debug(`Socket conectado: ${client.id} (user=${user.userId})`);
+      client.data.user = user;
+      this.logger.debug(
+        `Socket conectado: ${client.id} (user=${user.userId}, driver=${user.driverId ?? 'none'})`,
+      );
     } catch {
       this.logger.warn(`Socket rechazado por JWT inválido: ${client.id}`);
       client.disconnect(true);
@@ -151,17 +187,30 @@ export class RealtimeGateway
     return { ok: true };
   }
 
+  @SubscribeMessage(SOCKET_EVENTS.DRIVER_LOCATION)
+  async handleDriverLocation(
+    @ConnectedSocket() client: Socket,
+    @MessageBody() body: DriverLocationUpdateDto,
+  ) {
+    return this.processDriverLocation(client, body);
+  }
+
   @SubscribeMessage(SOCKET_EVENTS.DRIVER_LOCATION_UPDATE)
   async handleDriverLocationUpdate(
     @ConnectedSocket() client: Socket,
     @MessageBody() body: DriverLocationUpdateDto,
   ) {
+    return this.processDriverLocation(client, body);
+  }
+
+  private async processDriverLocation(client: Socket, body: DriverLocationUpdateDto) {
     const user = client.data.user as AuthenticatedUser | undefined;
     if (!user?.driverId) {
       return { ok: false, error: 'Solo conductores registrados pueden emitir ubicación GPS' };
     }
 
     return sendRpc(this.geoClient, GEO_PATTERNS.UPDATE_DRIVER_LOCATION, {
+      userId: user.userId,
       driverId: user.driverId,
       ...body,
     });

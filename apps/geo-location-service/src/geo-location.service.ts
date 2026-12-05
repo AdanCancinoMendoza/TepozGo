@@ -1,4 +1,4 @@
-import { Inject, Injectable } from '@nestjs/common';
+import { HttpStatus, Inject, Injectable } from '@nestjs/common';
 import { ClientProxy } from '@nestjs/microservices';
 import { DriverStatus, RideStatus } from '@prisma/client';
 import {
@@ -13,6 +13,7 @@ import {
   calculateFairFare,
   calculateHaversineKm,
   estimateEtaMinutes,
+  throwRpcHttpError,
 } from '@app/common';
 import { PrismaService } from '@app/database';
 import { RedisService } from '@app/redis';
@@ -28,6 +29,8 @@ const DEFAULT_TEPOZTLAN_PLACES = [
   { name: 'Estación de Autobuses Tepoztlán', category: 'Transporte', lat: 18.9819, lng: -99.0972 },
 ];
 
+const FRESH_LOCATION_WINDOW_MS = 2 * 60 * 1000;
+
 @Injectable()
 export class GeoLocationService {
   constructor(
@@ -37,56 +40,78 @@ export class GeoLocationService {
   ) {}
 
   async updateDriverLocation(payload: {
-    driverId: string;
+    userId?: string;
+    driverId?: string | null;
     lat: number;
     lng: number;
     bearing?: number;
     speed?: number;
     rideId?: string | null;
   }) {
-    const now = Date.now();
-    await this.redis.setDriverLocation({
-      driverId: payload.driverId,
-      lat: payload.lat,
-      lng: payload.lng,
-      bearing: payload.bearing ?? 0,
-      speed: payload.speed ?? 0,
-      updatedAt: now,
-      rideId: payload.rideId ?? null,
-    });
+    let driverId = payload.driverId ?? null;
+    if (!driverId && payload.userId) {
+      const driver = await this.prisma.driver.findUnique({
+        where: { userId: payload.userId },
+        select: { id: true },
+      });
+      driverId = driver?.id ?? null;
+    }
 
-    // Sincronizar última posición en PostGIS (máx. cada 15 s por chofer para no saturar Postgres)
-    const dbSyncKey = `driver:db_sync:${payload.driverId}`;
-    const shouldSyncDb = await this.redis.client.set(dbSyncKey, '1', 'EX', 15, 'NX');
+    if (!driverId) {
+      throwRpcHttpError(HttpStatus.FORBIDDEN, 'Perfil de conductor no encontrado');
+    }
+
+    const now = Date.now();
+    const bearing = payload.bearing ?? 0;
+    const speed = payload.speed ?? 0;
+
+    await this.redis.setDriverLocation(
+      {
+        driverId,
+        lat: payload.lat,
+        lng: payload.lng,
+        bearing,
+        speed,
+        updatedAt: now,
+        rideId: payload.rideId ?? null,
+      },
+      150,
+    );
+
+    // Sincronizar posición y last_location_at en Postgres (máx. cada 5 s para mantener freshness <2 min sin saturar DB)
+    const dbSyncKey = `driver:db_sync:${driverId}`;
+    const shouldSyncDb = await this.redis.client.set(dbSyncKey, '1', 'EX', 5, 'NX');
     if (shouldSyncDb === 'OK') {
       void this.prisma.driver
         .update({
-          where: { id: payload.driverId },
+          where: { id: driverId },
           data: {
             currentLat: payload.lat,
             currentLng: payload.lng,
-            currentBearing: payload.bearing ?? 0,
+            currentBearing: bearing,
             locationUpdatedAt: new Date(now),
           },
         })
         .catch(() => undefined);
     }
 
-    // Buscar viaje activo si no vino explícito para emitir movimiento fluido en mapa 3D
     const activeRide = payload.rideId
       ? await this.prisma.ride.findUnique({
           where: { id: payload.rideId },
           select: {
             id: true,
             passengerId: true,
+            driverId: true,
             status: true,
             pickupLat: true,
             pickupLng: true,
+            destLat: true,
+            destLng: true,
           },
         })
       : await this.prisma.ride.findFirst({
           where: {
-            driverId: payload.driverId,
+            driverId,
             status: {
               in: [RideStatus.APPROACHING_PICKUP, RideStatus.ARRIVED_AT_PICKUP, RideStatus.IN_TRIP],
             },
@@ -94,43 +119,65 @@ export class GeoLocationService {
           select: {
             id: true,
             passengerId: true,
+            driverId: true,
             status: true,
             pickupLat: true,
             pickupLng: true,
+            destLat: true,
+            destLng: true,
           },
         });
 
-    if (activeRide) {
+    if (
+      activeRide &&
+      activeRide.driverId === driverId &&
+      (activeRide.status === RideStatus.APPROACHING_PICKUP ||
+        activeRide.status === RideStatus.ARRIVED_AT_PICKUP ||
+        activeRide.status === RideStatus.IN_TRIP)
+    ) {
+      let targetLat: number | null = activeRide.pickupLat;
+      let targetLng: number | null = activeRide.pickupLng;
+
+      if (activeRide.status === RideStatus.IN_TRIP) {
+        targetLat = activeRide.destLat;
+        targetLng = activeRide.destLng;
+      }
+
+      const remainingKm =
+        targetLat !== null && targetLng !== null
+          ? calculateHaversineKm(payload.lat, payload.lng, targetLat, targetLng)
+          : 0;
+      const etaMinutes = remainingKm > 0 ? estimateEtaMinutes(remainingKm) : 0;
+
       await this.redis.publishRealtime(REALTIME_CHANNEL, {
         room: SOCKET_ROOMS.ride(activeRide.id),
         event: SOCKET_EVENTS.RIDE_DRIVER_LOCATION,
         data: {
           rideId: activeRide.id,
-          driverId: payload.driverId,
+          driverId,
           lat: payload.lat,
           lng: payload.lng,
-          bearing: payload.bearing ?? 0,
-          speed: payload.speed ?? 0,
-          timestamp: now,
+          bearing,
+          etaMinutes,
+          remainingKm,
         },
       });
 
-      // Notificación push cuando el taxi está a <= 100m del punto de recogida (solo 1 vez por viaje)
       if (activeRide.status === RideStatus.APPROACHING_PICKUP) {
-        const distKm = calculateHaversineKm(
+        const distToPickupKm = calculateHaversineKm(
           payload.lat,
           payload.lng,
           activeRide.pickupLat,
           activeRide.pickupLng,
         );
-        if (distKm <= 0.1) {
+        if (distToPickupKm <= 0.1) {
           const notifiedKey = `ride:approaching_100m:${activeRide.id}`;
           const firstTime = await this.redis.client.set(notifiedKey, '1', 'EX', 1800, 'NX');
           if (firstTime === 'OK') {
             this.notificationsClient.emit(NOTIFICATION_EVENTS.RIDE_APPROACHING_100M, {
               rideId: activeRide.id,
               passengerId: activeRide.passengerId,
-              driverId: payload.driverId,
+              driverId,
             });
           }
         }
@@ -142,47 +189,71 @@ export class GeoLocationService {
 
   async getNearbyDrivers(query: NearbyDriversQueryDto) {
     const radiusKm = query.radiusKm ?? 4;
-    const nearbyGeo = await this.redis.findNearbyDriverIds(query.lat, query.lng, radiusKm);
-    if (nearbyGeo.length === 0) {
-      return [];
-    }
+    const freshCutoff = new Date(Date.now() - FRESH_LOCATION_WINDOW_MS);
 
-    const driverIds = nearbyGeo.map((d) => d.driverId);
-    const availableDrivers = await this.prisma.driver.findMany({
+    // 1. Buscar choferes online + disponibles con ubicación reciente (< 2 min) en Postgres
+    const freshDrivers = await this.prisma.driver.findMany({
       where: {
-        id: { in: driverIds },
+        isOnline: true,
+        isAvailable: true,
         status: DriverStatus.AVAILABLE,
+        locationUpdatedAt: { gt: freshCutoff },
+        currentLat: { not: null },
+        currentLng: { not: null },
       },
       include: {
-        user: { select: { name: true } },
+        user: { select: { name: true, phone: true } },
       },
     });
 
-    const driverMap = new Map(availableDrivers.map((d) => [d.id, d]));
+    if (freshDrivers.length === 0) {
+      return [];
+    }
 
+    // 2. Enriquecer con coordenadas exactas en vivo de Redis (si existen) y filtrar por radio
     const enriched = await Promise.all(
-      nearbyGeo.map(async (geo) => {
-        const driver = driverMap.get(geo.driverId);
-        if (!driver) return null;
-        const meta = await this.redis.getDriverLocation(geo.driverId);
+      freshDrivers.map(async (driver) => {
+        const meta = await this.redis.getDriverLocation(driver.id);
+        const lat = meta?.lat ?? driver.currentLat!;
+        const lng = meta?.lng ?? driver.currentLng!;
+        const bearing = meta?.bearing ?? driver.currentBearing ?? 0;
+
+        // Validar frescura combinada (< 2 min)
+        const lastSeenMs = Math.max(meta?.updatedAt ?? 0, driver.locationUpdatedAt?.getTime() ?? 0);
+        if (Date.now() - lastSeenMs > FRESH_LOCATION_WINDOW_MS) {
+          return null;
+        }
+
+        const distanceKm = calculateHaversineKm(query.lat, query.lng, lat, lng);
+        if (distanceKm > radiusKm) {
+          return null;
+        }
+
         return {
           driverId: driver.id,
           name: driver.user.name,
           taxiNumber: driver.taxiNumber,
+          concessionPlate: driver.concessionPlate,
           vehicleModel: driver.vehicleModel,
+          vehicleColor: driver.vehicleColor,
+          phone: driver.user.phone,
+          driverPhotoUrl: driver.driverPhotoUrl,
+          taxiPhotoUrl: driver.taxiPhotoUrl,
           ratingAvg: driver.ratingAvg,
           completedTrips: driver.completedTrips,
-          driverPhotoUrl: driver.driverPhotoUrl,
-          lat: geo.lat,
-          lng: geo.lng,
-          bearing: meta?.bearing ?? 0,
-          distanceKm: geo.distanceKm,
-          etaMin: estimateEtaMinutes(geo.distanceKm),
+          joinedAt: driver.createdAt,
+          lat,
+          lng,
+          bearing,
+          distanceKm,
+          etaMin: estimateEtaMinutes(distanceKm),
         };
       }),
     );
 
-    return enriched.filter((item): item is NonNullable<typeof item> => item !== null);
+    return enriched
+      .filter((item): item is NonNullable<typeof item> => item !== null)
+      .sort((a, b) => a.distanceKm - b.distanceKm);
   }
 
   estimateFare(query: EstimateFareQueryDto) {

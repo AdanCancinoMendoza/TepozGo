@@ -25,8 +25,10 @@ export const AUTH_PATTERNS = {
 
 export const DRIVERS_PATTERNS = {
   REGISTER_DRIVER: 'drivers.register',
+  REGISTER_DRIVER_ACCOUNT: 'drivers.register_account',
   GET_MY_DRIVER_PROFILE: 'drivers.get_me',
   UPDATE_STATUS: 'drivers.update_status',
+  UPDATE_ONLINE_STATUS: 'drivers.update_online_status',
   VERIFY_DRIVER: 'drivers.verify',
   GET_PUBLIC_PROFILE: 'drivers.get_public_profile',
   GET_UPLOAD_URL: 'drivers.get_upload_url',
@@ -48,6 +50,8 @@ export const RIDES_PATTERNS = {
   UPDATE_STATUS: 'rides.update_status',
   CANCEL_RIDE: 'rides.cancel',
   RATE_RIDE: 'rides.rate',
+  RATE_PASSENGER: 'rides.rate_passenger',
+  GET_NEARBY_RIDES: 'rides.get_nearby',
   GET_HISTORY: 'rides.get_history',
   GET_ACTIVE: 'rides.get_active',
   GET_RIDE_BY_ID: 'rides.get_by_id',
@@ -73,13 +77,14 @@ export const NOTIFICATION_EVENTS = {
 } as const;
 
 /**
- * Canales Redis Pub/Sub usados para puentear eventos desde los microservicios
- * hacia el api-gateway (Socket.IO).
+ * Canal Redis Pub/Sub usado para puentear eventos (y cambios de salas)
+ * desde los microservicios hacia el api-gateway (Socket.IO).
  */
 export const REALTIME_CHANNEL = 'tepozgo:realtime:events';
 
 export const SOCKET_EVENTS = {
   // Cliente -> Servidor
+  DRIVER_LOCATION: 'driver:location',
   DRIVER_LOCATION_UPDATE: 'driver:location_update',
   RIDE_JOIN: 'ride:join',
   RIDE_LEAVE: 'ride:leave',
@@ -88,18 +93,21 @@ export const SOCKET_EVENTS = {
   CHAT_TYPING: 'chat:typing',
 
   // Servidor -> Cliente
+  RIDE_NEW_REQUEST: 'ride:new_request',
   RIDE_OFFER_RECEIVED: 'ride:offer_received',
+  RIDE_OFFER_ACCEPTED: 'ride:offer_accepted',
+  RIDE_OFFER_CLOSED: 'ride:offer_closed',
   RIDE_DRIVER_LOCATION: 'ride:driver_location',
   RIDE_STATUS_CHANGED: 'ride:status_changed',
   GEO_NEARBY_DRIVERS: 'geo:nearby_drivers',
   GEO_DRIVER_UNAVAILABLE: 'geo:driver_unavailable',
   CHAT_MESSAGE: 'chat:message',
-  RIDE_NEW_REQUEST: 'ride:new_request',
 } as const;
 
 export const SOCKET_ROOMS = {
   user: (userId: string) => `user:${userId}`,
   driver: (driverId: string) => `driver:${driverId}`,
   ride: (rideId: string) => `ride:${rideId}`,
-  driversAvailable: () => 'drivers:available',
+  driversOnline: () => 'drivers:online',
+  driversAvailable: () => 'drivers:online',
 } as const;

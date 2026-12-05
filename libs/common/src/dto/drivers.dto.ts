@@ -1,22 +1,48 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { DriverStatus } from '@prisma/client';
-import { IsEnum, IsIn, IsNotEmpty, IsOptional, IsString } from 'class-validator';
+import { Type } from 'class-transformer';
+import {
+  IsBoolean,
+  IsEmail,
+  IsEnum,
+  IsIn,
+  IsLatitude,
+  IsLongitude,
+  IsNotEmpty,
+  IsNumber,
+  IsOptional,
+  IsString,
+  Length,
+  Max,
+  Min,
+  MinLength,
+} from 'class-validator';
 
 export class RegisterDriverDto {
-  @ApiProperty({ example: 'TX-042' })
+  @ApiProperty({ example: 'Unidad #089' })
   @IsString()
   @IsNotEmpty()
   taxiNumber!: string;
 
-  @ApiProperty({ example: 'A-123-MOR' })
+  @ApiProperty({ example: 'TX-PUE-3174' })
   @IsString()
   @IsNotEmpty()
   concessionPlate!: string;
 
-  @ApiProperty({ example: 'Nissan Versa 2023 Blanco' })
+  @ApiProperty({ example: 'Chevrolet Aveo 2024' })
   @IsString()
   @IsNotEmpty()
   vehicleModel!: string;
+
+  @ApiPropertyOptional({ example: 'Blanco con amarillo' })
+  @IsOptional()
+  @IsString()
+  vehicleColor?: string;
+
+  @ApiPropertyOptional({ example: 'LIC-MOR-99281' })
+  @IsOptional()
+  @IsString()
+  licenseNumber?: string;
 
   @ApiPropertyOptional()
   @IsOptional()
@@ -29,10 +55,115 @@ export class RegisterDriverDto {
   taxiPhotoUrl?: string;
 }
 
+export class RegisterDriverAccountDto extends RegisterDriverDto {
+  @ApiProperty({ example: 'Carlos Ramírez' })
+  @IsString()
+  @MinLength(2)
+  name!: string;
+
+  @ApiPropertyOptional({ example: 'carlos@tepozgo.app' })
+  @IsOptional()
+  @IsEmail()
+  email?: string;
+
+  @ApiPropertyOptional({ example: '+522223914508' })
+  @IsOptional()
+  @IsString()
+  phone?: string;
+
+  @ApiProperty({ minLength: 8 })
+  @IsString()
+  @MinLength(8)
+  password!: string;
+
+  @ApiPropertyOptional({ default: true })
+  @IsOptional()
+  @IsBoolean()
+  isAdult?: boolean = true;
+
+  @ApiPropertyOptional({ example: '1.0.0' })
+  @IsOptional()
+  @IsString()
+  policyVersion?: string = '1.0.0';
+}
+
 export class UpdateDriverStatusDto {
   @ApiProperty({ enum: DriverStatus })
   @IsEnum(DriverStatus)
   status!: DriverStatus;
+}
+
+export class UpdateDriverOnlineStatusDto {
+  @ApiProperty({ example: true })
+  @IsBoolean()
+  isOnline!: boolean;
+
+  @ApiPropertyOptional({ example: 19.0414 })
+  @IsOptional()
+  @IsLatitude()
+  lat?: number;
+
+  @ApiPropertyOptional({ example: -98.2063 })
+  @IsOptional()
+  @IsLongitude()
+  lng?: number;
+
+  @ApiPropertyOptional({ example: 0.0 })
+  @IsOptional()
+  @IsNumber()
+  bearing?: number;
+}
+
+export class DriverRestLocationDto {
+  @ApiProperty({ example: 19.0414 })
+  @IsLatitude()
+  lat!: number;
+
+  @ApiProperty({ example: -98.2063 })
+  @IsLongitude()
+  lng!: number;
+
+  @ApiPropertyOptional({ example: 145.0 })
+  @IsOptional()
+  @IsNumber()
+  bearing?: number = 0;
+
+  @ApiPropertyOptional({ example: 25.0 })
+  @IsOptional()
+  @IsNumber()
+  speed?: number = 0;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  rideId?: string | null;
+}
+
+export class NearbyRidesQueryDto {
+  @ApiProperty({ example: 19.0414 })
+  @Type(() => Number)
+  @IsLatitude()
+  lat!: number;
+
+  @ApiProperty({ example: -98.2063 })
+  @Type(() => Number)
+  @IsLongitude()
+  lng!: number;
+
+  @ApiPropertyOptional({ default: 5, minimum: 0.5, maximum: 25 })
+  @IsOptional()
+  @Type(() => Number)
+  @IsNumber()
+  @Min(0.5)
+  @Max(25)
+  radiusKm?: number = 5;
+}
+
+export class StartRideDto {
+  @ApiProperty({ example: '4821', description: 'PIN de abordaje de 4 dígitos del pasajero' })
+  @IsString()
+  @Length(4, 4)
+  pinCode!: string;
 }
 
 export class DriverUploadUrlDto {

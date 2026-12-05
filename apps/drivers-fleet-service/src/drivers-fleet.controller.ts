@@ -1,7 +1,13 @@
 import { Controller } from '@nestjs/common';
 import { MessagePattern, Payload } from '@nestjs/microservices';
 import { DriverStatus, UserRole } from '@prisma/client';
-import { DRIVERS_PATTERNS, DriverUploadUrlDto, RegisterDriverDto } from '@app/common';
+import {
+  DRIVERS_PATTERNS,
+  DriverUploadUrlDto,
+  RegisterDriverAccountDto,
+  RegisterDriverDto,
+  UpdateDriverOnlineStatusDto,
+} from '@app/common';
 import { DriversFleetService } from './drivers-fleet.service';
 
 @Controller()
@@ -14,6 +20,11 @@ export class DriversFleetController {
     return this.service.registerDriver(userId, dto);
   }
 
+  @MessagePattern(DRIVERS_PATTERNS.REGISTER_DRIVER_ACCOUNT)
+  registerAccount(@Payload() dto: RegisterDriverAccountDto) {
+    return this.service.registerDriverAccount(dto);
+  }
+
   @MessagePattern(DRIVERS_PATTERNS.GET_MY_DRIVER_PROFILE)
   getMyProfile(@Payload() data: { userId: string }) {
     return this.service.getMyDriverProfile(data.userId);
@@ -22,6 +33,14 @@ export class DriversFleetController {
   @MessagePattern(DRIVERS_PATTERNS.UPDATE_STATUS)
   updateStatus(@Payload() data: { userId: string; status: DriverStatus }) {
     return this.service.updateStatus(data.userId, data.status);
+  }
+
+  @MessagePattern(DRIVERS_PATTERNS.UPDATE_ONLINE_STATUS)
+  updateOnlineStatus(
+    @Payload() data: { userId: string; driverId?: string | null } & UpdateDriverOnlineStatusDto,
+  ) {
+    const { userId, ...dto } = data;
+    return this.service.updateOnlineStatus(userId, dto);
   }
 
   @MessagePattern(DRIVERS_PATTERNS.VERIFY_DRIVER)

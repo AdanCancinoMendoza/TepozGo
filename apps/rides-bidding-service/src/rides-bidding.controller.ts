@@ -3,6 +3,7 @@ import { MessagePattern, Payload } from '@nestjs/microservices';
 import {
   CreateRideDto,
   CreateRideOfferDto,
+  NearbyRidesQueryDto,
   RIDES_PATTERNS,
   RateRideDto,
   UpdateRideDestinationDto,
@@ -18,6 +19,11 @@ export class RidesBiddingController {
   createRide(@Payload() data: { passengerId: string } & CreateRideDto) {
     const { passengerId, ...dto } = data;
     return this.service.createRide(passengerId, dto);
+  }
+
+  @MessagePattern(RIDES_PATTERNS.GET_NEARBY_RIDES)
+  getNearbyRides(@Payload() query: NearbyRidesQueryDto) {
+    return this.service.getNearbyRides(query);
   }
 
   @MessagePattern(RIDES_PATTERNS.CREATE_OFFER)
@@ -64,6 +70,12 @@ export class RidesBiddingController {
 
   @MessagePattern(RIDES_PATTERNS.RATE_RIDE)
   rateRide(@Payload() data: { rideId: string; fromUserId: string } & RateRideDto) {
+    const { rideId, fromUserId, ...dto } = data;
+    return this.service.rateRide(rideId, fromUserId, dto);
+  }
+
+  @MessagePattern(RIDES_PATTERNS.RATE_PASSENGER)
+  ratePassenger(@Payload() data: { rideId: string; fromUserId: string } & RateRideDto) {
     const { rideId, fromUserId, ...dto } = data;
     return this.service.rateRide(rideId, fromUserId, dto);
   }

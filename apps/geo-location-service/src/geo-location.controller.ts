@@ -16,7 +16,8 @@ export class GeoLocationController {
   updateDriverLocation(
     @Payload()
     payload: {
-      driverId: string;
+      userId?: string;
+      driverId?: string | null;
       lat: number;
       lng: number;
       bearing?: number;

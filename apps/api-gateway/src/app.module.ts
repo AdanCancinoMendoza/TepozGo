@@ -12,6 +12,7 @@ import { RedisModule, buildNestRedisMicroserviceOptions } from '@app/redis';
 import { JwtStrategy } from './auth/jwt.strategy';
 import { AuthController } from './controllers/auth.controller';
 import { ChatSafetyController } from './controllers/chat-safety.controller';
+import { DriverAppController } from './controllers/driver-app.controller';
 import { DriversController } from './controllers/drivers.controller';
 import { GeoController } from './controllers/geo.controller';
 import { HealthController } from './controllers/health.controller';
@@ -69,6 +70,7 @@ const embeddedCoreModules =
     HealthController,
     AuthController,
     UsersController,
+    DriverAppController,
     DriversController,
     GeoController,
     RidesController,

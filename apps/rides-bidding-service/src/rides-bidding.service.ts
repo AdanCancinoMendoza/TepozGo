@@ -7,6 +7,7 @@ import {
   CreateRideDto,
   CreateRideOfferDto,
   NOTIFICATION_EVENTS,
+  NearbyRidesQueryDto,
   REALTIME_CHANNEL,
   RateRideDto,
   SERVICE_TOKENS,
@@ -90,29 +91,100 @@ export class RidesBiddingService {
         status: RideStatus.SEARCHING,
       },
       include: {
-        passenger: { select: { id: true, name: true } },
+        passenger: { select: { id: true, name: true, phone: true, ratingAvg: true } },
       },
     });
 
+    // Unir automáticamente los sockets del pasajero a la sala del viaje
     await this.redis.publishRealtime(REALTIME_CHANNEL, {
-      room: SOCKET_ROOMS.driversAvailable(),
-      event: SOCKET_EVENTS.RIDE_NEW_REQUEST,
-      data: {
-        rideId: ride.id,
-        pickupAddress: ride.pickupAddress,
-        pickupReference: ride.pickupReference,
-        pickupLat: ride.pickupLat,
-        pickupLng: ride.pickupLng,
-        destAddress: ride.destAddress,
-        destLat: ride.destLat,
-        destLng: ride.destLng,
-        suggestedFareMxn: Number(ride.suggestedFareMxn),
-        paymentMethod: ride.paymentMethod,
-        createdAt: ride.createdAt,
-      },
+      action: 'join_room',
+      targetRoom: SOCKET_ROOMS.user(passengerId),
+      room: SOCKET_ROOMS.ride(ride.id),
     });
 
-    return ride;
+    const newRequestPayload = {
+      rideId: ride.id,
+      passengerName: ride.passenger.name,
+      passengerRatingAvg: ride.passenger.ratingAvg,
+      pickupAddress: ride.pickupAddress,
+      pickupReference: ride.pickupReference,
+      pickupLat: ride.pickupLat,
+      pickupLng: ride.pickupLng,
+      destAddress: ride.destAddress,
+      destLat: ride.destLat,
+      destLng: ride.destLng,
+      suggestedFareMxn: Number(ride.suggestedFareMxn),
+      distanceKm: ride.distanceKm !== null ? Number(ride.distanceKm) : 0,
+    };
+
+    // Emitir a choferes online y disponibles en un radio de 6 km (con respaldo en drivers:online si ninguno tiene GPS aún)
+    const nearbyDriverIds = await this.findNearbyOnlineDriverIds(dto.pickupLat, dto.pickupLng, 6);
+    if (nearbyDriverIds.length > 0) {
+      await Promise.all(
+        nearbyDriverIds.map((driverId) =>
+          this.redis.publishRealtime(REALTIME_CHANNEL, {
+            room: SOCKET_ROOMS.driver(driverId),
+            event: SOCKET_EVENTS.RIDE_NEW_REQUEST,
+            data: newRequestPayload,
+          }),
+        ),
+      );
+    } else {
+      await this.redis.publishRealtime(REALTIME_CHANNEL, {
+        room: SOCKET_ROOMS.driversOnline(),
+        event: SOCKET_EVENTS.RIDE_NEW_REQUEST,
+        data: newRequestPayload,
+      });
+    }
+
+    return this.formatRideResponse(ride);
+  }
+
+  async getNearbyRides(query: NearbyRidesQueryDto) {
+    const radiusKm = query.radiusKm ?? 5;
+    const recentCutoff = new Date(Date.now() - 30 * 60 * 1000);
+
+    const searchingRides = await this.prisma.ride.findMany({
+      where: {
+        status: RideStatus.SEARCHING,
+        createdAt: { gt: recentCutoff },
+      },
+      include: {
+        passenger: { select: { id: true, name: true, ratingAvg: true } },
+      },
+      orderBy: { createdAt: 'desc' },
+      take: 50,
+    });
+
+    return searchingRides
+      .map((ride) => {
+        const pickupDistanceKm = calculateHaversineKm(
+          query.lat,
+          query.lng,
+          ride.pickupLat,
+          ride.pickupLng,
+        );
+        if (pickupDistanceKm > radiusKm) return null;
+
+        return {
+          rideId: ride.id,
+          passengerName: ride.passenger.name,
+          passengerRatingAvg: ride.passenger.ratingAvg,
+          pickupAddress: ride.pickupAddress,
+          pickupReference: ride.pickupReference,
+          pickupLat: ride.pickupLat,
+          pickupLng: ride.pickupLng,
+          destAddress: ride.destAddress,
+          destLat: ride.destLat,
+          destLng: ride.destLng,
+          suggestedFareMxn: Number(ride.suggestedFareMxn),
+          distanceKm: ride.distanceKm !== null ? Number(ride.distanceKm) : 0,
+          pickupDistanceKm,
+          createdAt: ride.createdAt,
+        };
+      })
+      .filter((item): item is NonNullable<typeof item> => item !== null)
+      .sort((a, b) => a.pickupDistanceKm - b.pickupDistanceKm);
   }
 
   async createOffer(payload: {
@@ -123,21 +195,21 @@ export class RidesBiddingService {
     const driver = payload.driverId
       ? await this.prisma.driver.findUnique({
           where: { id: payload.driverId },
-          include: { user: { select: { name: true } } },
+          include: { user: { select: { name: true, phone: true } } },
         })
       : await this.prisma.driver.findUnique({
           where: { userId: payload.userId },
-          include: { user: { select: { name: true } } },
+          include: { user: { select: { name: true, phone: true } } },
         });
 
     if (!driver) {
       throwRpcHttpError(HttpStatus.FORBIDDEN, 'Solo taxistas registrados pueden enviar ofertas');
     }
 
-    if (driver.status !== DriverStatus.AVAILABLE) {
+    if (!driver.isAvailable && driver.status !== DriverStatus.AVAILABLE) {
       throwRpcHttpError(
         HttpStatus.BAD_REQUEST,
-        'Debes estar en estado AVAILABLE para enviar cotizaciones',
+        'Debes estar en línea y disponible para enviar cotizaciones',
       );
     }
 
@@ -174,41 +246,37 @@ export class RidesBiddingService {
         status: OfferStatus.PENDING,
         expiresAt,
       },
-      include: {
-        driver: {
-          include: { user: { select: { name: true } } },
-        },
-      },
     });
 
+    const liveLocation = await this.redis.getDriverLocation(driver.id);
+
     const offerEventPayload = {
-      offerId: offer.id,
+      id: offer.id,
       rideId: ride.id,
+      driverId: driver.id,
+      driverName: driver.user.name,
+      taxiNumber: driver.taxiNumber,
+      concessionPlate: driver.concessionPlate,
+      vehicleModel: driver.vehicleModel,
+      ratingAvg: driver.ratingAvg,
+      completedTrips: driver.completedTrips,
+      driverPhotoUrl: driver.driverPhotoUrl,
+      phone: driver.user.phone,
       offeredPriceMxn: Number(offer.offeredPriceMxn),
       etaMinutes: offer.etaMinutes,
       note: offer.note,
-      expiresAt: offer.expiresAt,
-      driver: {
-        id: driver.id,
-        name: driver.user.name,
-        taxiNumber: driver.taxiNumber,
-        concessionPlate: driver.concessionPlate,
-        vehicleModel: driver.vehicleModel,
-        driverPhotoUrl: driver.driverPhotoUrl,
-        taxiPhotoUrl: driver.taxiPhotoUrl,
-        ratingAvg: driver.ratingAvg,
-        completedTrips: driver.completedTrips,
-      },
+      lat: liveLocation?.lat ?? driver.currentLat ?? null,
+      lng: liveLocation?.lng ?? driver.currentLng ?? null,
     };
 
     await Promise.all([
       this.redis.publishRealtime(REALTIME_CHANNEL, {
-        room: SOCKET_ROOMS.user(ride.passengerId),
+        room: SOCKET_ROOMS.ride(ride.id),
         event: SOCKET_EVENTS.RIDE_OFFER_RECEIVED,
         data: offerEventPayload,
       }),
       this.redis.publishRealtime(REALTIME_CHANNEL, {
-        room: SOCKET_ROOMS.ride(ride.id),
+        room: SOCKET_ROOMS.user(ride.passengerId),
         event: SOCKET_EVENTS.RIDE_OFFER_RECEIVED,
         data: offerEventPayload,
       }),
@@ -223,39 +291,43 @@ export class RidesBiddingService {
       etaMinutes: offer.etaMinutes,
     });
 
-    return offer;
+    return {
+      ...offerEventPayload,
+      status: offer.status,
+      expiresAt: offer.expiresAt,
+      createdAt: offer.createdAt,
+    };
   }
 
   async acceptOffer(rideId: string, offerId: string, passengerId: string) {
-    const result = await this.prisma.$transaction(async (tx) => {
-      const ride = await tx.ride.findUnique({ where: { id: rideId } });
-      if (!ride || ride.passengerId !== passengerId) {
+    const { ride, offer } = await this.prisma.$transaction(async (tx) => {
+      const existingRide = await tx.ride.findUnique({ where: { id: rideId } });
+      if (!existingRide || existingRide.passengerId !== passengerId) {
         throwRpcHttpError(HttpStatus.NOT_FOUND, 'Viaje no encontrado');
       }
 
-      if (ride.status !== RideStatus.SEARCHING) {
+      if (existingRide.status !== RideStatus.SEARCHING) {
         throwRpcHttpError(HttpStatus.CONFLICT, 'El viaje ya fue asignado o cancelado');
       }
 
-      const offer = await tx.rideOffer.findUnique({
+      const existingOffer = await tx.rideOffer.findUnique({
         where: { id: offerId },
         include: { driver: true },
       });
 
-      if (!offer || offer.rideId !== rideId) {
+      if (!existingOffer || existingOffer.rideId !== rideId) {
         throwRpcHttpError(HttpStatus.NOT_FOUND, 'Oferta no encontrada para este viaje');
       }
 
-      if (offer.status !== OfferStatus.PENDING || offer.expiresAt < new Date()) {
+      if (existingOffer.status !== OfferStatus.PENDING || existingOffer.expiresAt < new Date()) {
         throwRpcHttpError(HttpStatus.CONFLICT, 'La oferta ya expiró o no está disponible');
       }
 
-      // Actualización atómica condicional (optimistic concurrency guard)
       const updatedCount = await tx.ride.updateMany({
         where: { id: rideId, status: RideStatus.SEARCHING },
         data: {
-          driverId: offer.driverId,
-          agreedFareMxn: offer.offeredPriceMxn,
+          driverId: existingOffer.driverId,
+          agreedFareMxn: existingOffer.offeredPriceMxn,
           status: RideStatus.APPROACHING_PICKUP,
           acceptedAt: new Date(),
         },
@@ -266,31 +338,88 @@ export class RidesBiddingService {
       }
 
       await tx.rideOffer.update({
-        where: { id: offer.id },
+        where: { id: existingOffer.id },
         data: { status: OfferStatus.ACCEPTED },
       });
 
       await tx.rideOffer.updateMany({
-        where: { rideId, id: { not: offer.id }, status: OfferStatus.PENDING },
+        where: { rideId, id: { not: existingOffer.id }, status: OfferStatus.PENDING },
         data: { status: OfferStatus.EXPIRED },
       });
 
       await tx.driver.update({
-        where: { id: offer.driverId },
-        data: { status: DriverStatus.BUSY },
+        where: { id: existingOffer.driverId },
+        data: { status: DriverStatus.BUSY, isAvailable: false },
       });
 
-      return tx.ride.findUniqueOrThrow({
+      const fullRide = await tx.ride.findUniqueOrThrow({
         where: { id: rideId },
         include: {
           driver: { include: { user: { select: { name: true, phone: true } } } },
-          passenger: { select: { id: true, name: true, phone: true } },
+          passenger: { select: { id: true, name: true, phone: true, ratingAvg: true } },
         },
       });
+
+      return { ride: fullRide, offer: existingOffer };
     });
 
-    await this.broadcastRideStatus(result);
-    return result;
+    const chosenDriverId = offer.driverId;
+
+    // 1. Gestión de salas: sacar al chofer elegido de drivers:online y unir a ambos a ride:{rideId}
+    await Promise.all([
+      this.redis.publishRealtime(REALTIME_CHANNEL, {
+        action: 'leave_room',
+        targetRoom: SOCKET_ROOMS.driver(chosenDriverId),
+        room: SOCKET_ROOMS.driversOnline(),
+      }),
+      this.redis.publishRealtime(REALTIME_CHANNEL, {
+        action: 'join_room',
+        targetRoom: SOCKET_ROOMS.driver(chosenDriverId),
+        room: SOCKET_ROOMS.ride(ride.id),
+      }),
+      this.redis.publishRealtime(REALTIME_CHANNEL, {
+        action: 'join_room',
+        targetRoom: SOCKET_ROOMS.user(ride.passengerId),
+        room: SOCKET_ROOMS.ride(ride.id),
+      }),
+    ]);
+
+    // 2. Emitir ride:offer_accepted al chofer elegido
+    await this.redis.publishRealtime(REALTIME_CHANNEL, {
+      room: SOCKET_ROOMS.driver(chosenDriverId),
+      event: SOCKET_EVENTS.RIDE_OFFER_ACCEPTED,
+      data: {
+        rideId: ride.id,
+        offerId: offer.id,
+        agreedFareMxn: Number(ride.agreedFareMxn),
+        passenger: {
+          id: ride.passenger.id,
+          name: ride.passenger.name,
+          phone: ride.passenger.phone,
+          ratingAvg: ride.passenger.ratingAvg,
+        },
+        pickupAddress: ride.pickupAddress,
+        pickupReference: ride.pickupReference,
+        pickupLat: ride.pickupLat,
+        pickupLng: ride.pickupLng,
+        destAddress: ride.destAddress,
+        destLat: ride.destLat,
+        destLng: ride.destLng,
+      },
+    });
+
+    // 3. Emitir ride:offer_closed a los demás taxistas conectados
+    await this.redis.publishRealtime(REALTIME_CHANNEL, {
+      room: SOCKET_ROOMS.driversOnline(),
+      exceptRoom: SOCKET_ROOMS.driver(chosenDriverId),
+      event: SOCKET_EVENTS.RIDE_OFFER_CLOSED,
+      data: { rideId: ride.id },
+    });
+
+    // 4. Emitir ride:status_changed a ride:{rideId}
+    await this.broadcastRideStatus(ride);
+
+    return this.formatActiveRide(ride);
   }
 
   async rejectOffer(rideId: string, offerId: string, passengerId: string) {
@@ -343,13 +472,16 @@ export class RidesBiddingService {
       data: {
         rideId: updated.id,
         status: updated.status,
+        agreedFareMxn: updated.agreedFareMxn ? Number(updated.agreedFareMxn) : null,
+        pinCode: updated.pinCode,
+        driverId: updated.driverId,
         destAddress: updated.destAddress,
         destLat: updated.destLat,
         destLng: updated.destLng,
       },
     });
 
-    return updated;
+    return this.formatRideResponse(updated);
   }
 
   async updateStatus(payload: {
@@ -388,10 +520,7 @@ export class RidesBiddingService {
 
     if (payload.status === RideStatus.IN_TRIP) {
       if (!payload.pinCode || payload.pinCode !== ride.pinCode) {
-        throwRpcHttpError(
-          HttpStatus.BAD_REQUEST,
-          'PIN de abordaje de 4 dígitos incorrecto',
-        );
+        throwRpcHttpError(HttpStatus.BAD_REQUEST, 'PIN de abordaje de 4 dígitos incorrecto');
       }
     }
 
@@ -410,7 +539,8 @@ export class RidesBiddingService {
         await tx.driver.update({
           where: { id: driver.id },
           data: {
-            status: DriverStatus.AVAILABLE,
+            status: driver.isOnline ? DriverStatus.AVAILABLE : DriverStatus.OFFLINE,
+            isAvailable: true,
             completedTrips: { increment: 1 },
           },
         });
@@ -424,6 +554,14 @@ export class RidesBiddingService {
       return nextRide;
     });
 
+    if (payload.status === RideStatus.COMPLETED && driver.isOnline) {
+      await this.redis.publishRealtime(REALTIME_CHANNEL, {
+        action: 'join_room',
+        targetRoom: SOCKET_ROOMS.driver(driver.id),
+        room: SOCKET_ROOMS.driversOnline(),
+      });
+    }
+
     await this.broadcastRideStatus(updated);
 
     if (payload.status === RideStatus.ARRIVED_AT_PICKUP) {
@@ -434,7 +572,7 @@ export class RidesBiddingService {
       });
     }
 
-    return updated;
+    return this.formatRideResponse(updated);
   }
 
   async cancelRide(payload: {
@@ -448,8 +586,17 @@ export class RidesBiddingService {
       throwRpcHttpError(HttpStatus.NOT_FOUND, 'Viaje no encontrado');
     }
 
+    let resolvedDriverId = payload.driverId ?? null;
+    if (!resolvedDriverId && ride.driverId) {
+      const driver = await this.prisma.driver.findUnique({
+        where: { userId: payload.userId },
+        select: { id: true },
+      });
+      resolvedDriverId = driver?.id ?? null;
+    }
+
     const isPassenger = ride.passengerId === payload.userId;
-    const isDriver = Boolean(payload.driverId && ride.driverId === payload.driverId);
+    const isDriver = Boolean(resolvedDriverId && ride.driverId === resolvedDriverId);
     if (!isPassenger && !isDriver) {
       throwRpcHttpError(HttpStatus.FORBIDDEN, 'No estás autorizado para cancelar este viaje');
     }
@@ -458,6 +605,7 @@ export class RidesBiddingService {
       throwRpcHttpError(HttpStatus.CONFLICT, 'El viaje ya fue finalizado o cancelado');
     }
 
+    const wasSearching = ride.status === RideStatus.SEARCHING;
     const shouldStrikePassenger =
       isPassenger &&
       (ride.status === RideStatus.APPROACHING_PICKUP ||
@@ -466,52 +614,81 @@ export class RidesBiddingService {
     const maxStrikes = Number(this.config.get<string>('MAX_CANCELLATION_STRIKES', '3'));
     const suspensionHours = Number(this.config.get<string>('SUSPENSION_HOURS', '24'));
 
-    const { cancelledRide, strikeInfo } = await this.prisma.$transaction(async (tx) => {
-      const updatedRide = await tx.ride.update({
-        where: { id: ride.id },
-        data: {
-          status: RideStatus.CANCELLED,
-          cancelReason: payload.cancelReason,
-          cancelledBy: isPassenger ? 'PASSENGER' : 'DRIVER',
-          cancelledAt: new Date(),
-        },
-      });
-
-      await tx.rideShareLink.updateMany({
-        where: { rideId: ride.id, revokedAt: null },
-        data: { revokedAt: new Date() },
-      });
-
-      await tx.rideOffer.updateMany({
-        where: { rideId: ride.id, status: OfferStatus.PENDING },
-        data: { status: OfferStatus.EXPIRED },
-      });
-
-      if (ride.driverId) {
-        await tx.driver.update({
-          where: { id: ride.driverId },
-          data: { status: DriverStatus.AVAILABLE },
+    const { cancelledRide, strikeInfo, freedDriverOnline } = await this.prisma.$transaction(
+      async (tx) => {
+        const updatedRide = await tx.ride.update({
+          where: { id: ride.id },
+          data: {
+            status: RideStatus.CANCELLED,
+            cancelReason: payload.cancelReason,
+            cancelledBy: isPassenger ? 'PASSENGER' : 'DRIVER',
+            cancelledAt: new Date(),
+          },
         });
-      }
 
-      let strikeSummary: { cancellationStrikes: number; suspendedUntil: Date | null } | null = null;
-      if (shouldStrikePassenger) {
-        const user = await tx.user.findUniqueOrThrow({ where: { id: ride.passengerId } });
-        const nextStrikes = user.cancellationStrikes + 1;
-        const suspendedUntil =
-          nextStrikes >= maxStrikes
-            ? new Date(Date.now() + suspensionHours * 60 * 60 * 1000)
-            : user.suspendedUntil;
-
-        strikeSummary = await tx.user.update({
-          where: { id: ride.passengerId },
-          data: { cancellationStrikes: nextStrikes, suspendedUntil },
-          select: { cancellationStrikes: true, suspendedUntil: true },
+        await tx.rideShareLink.updateMany({
+          where: { rideId: ride.id, revokedAt: null },
+          data: { revokedAt: new Date() },
         });
-      }
 
-      return { cancelledRide: updatedRide, strikeInfo: strikeSummary };
-    });
+        await tx.rideOffer.updateMany({
+          where: { rideId: ride.id, status: OfferStatus.PENDING },
+          data: { status: OfferStatus.EXPIRED },
+        });
+
+        let driverOnline = false;
+        if (ride.driverId) {
+          const drv = await tx.driver.findUnique({ where: { id: ride.driverId } });
+          driverOnline = Boolean(drv?.isOnline);
+          await tx.driver.update({
+            where: { id: ride.driverId },
+            data: {
+              status: driverOnline ? DriverStatus.AVAILABLE : DriverStatus.OFFLINE,
+              isAvailable: true,
+            },
+          });
+        }
+
+        let strikeSummary: { cancellationStrikes: number; suspendedUntil: Date | null } | null =
+          null;
+        if (shouldStrikePassenger) {
+          const user = await tx.user.findUniqueOrThrow({ where: { id: ride.passengerId } });
+          const nextStrikes = user.cancellationStrikes + 1;
+          const suspendedUntil =
+            nextStrikes >= maxStrikes
+              ? new Date(Date.now() + suspensionHours * 60 * 60 * 1000)
+              : user.suspendedUntil;
+
+          strikeSummary = await tx.user.update({
+            where: { id: ride.passengerId },
+            data: { cancellationStrikes: nextStrikes, suspendedUntil },
+            select: { cancellationStrikes: true, suspendedUntil: true },
+          });
+        }
+
+        return {
+          cancelledRide: updatedRide,
+          strikeInfo: strikeSummary,
+          freedDriverOnline: driverOnline,
+        };
+      },
+    );
+
+    if (ride.driverId && freedDriverOnline) {
+      await this.redis.publishRealtime(REALTIME_CHANNEL, {
+        action: 'join_room',
+        targetRoom: SOCKET_ROOMS.driver(ride.driverId),
+        room: SOCKET_ROOMS.driversOnline(),
+      });
+    }
+
+    if (wasSearching) {
+      await this.redis.publishRealtime(REALTIME_CHANNEL, {
+        room: SOCKET_ROOMS.driversOnline(),
+        event: SOCKET_EVENTS.RIDE_OFFER_CLOSED,
+        data: { rideId: cancelledRide.id },
+      });
+    }
 
     await this.broadcastRideStatus(cancelledRide);
 
@@ -523,7 +700,7 @@ export class RidesBiddingService {
       cancelReason: payload.cancelReason,
     });
 
-    return { ride: cancelledRide, strikeInfo };
+    return { ride: this.formatRideResponse(cancelledRide), strikeInfo };
   }
 
   async rateRide(rideId: string, fromUserId: string, dto: RateRideDto) {
@@ -574,49 +751,99 @@ export class RidesBiddingService {
         },
       });
 
+      // Recalcular métricas del receptor (tanto chofer como pasajero)
+      const allRatings = await tx.rideRating.findMany({
+        where: { toUserId },
+        select: { stars: true, tags: true },
+      });
+
+      const ratingCount = allRatings.length;
+      const totalStars = allRatings.reduce((acc, r) => acc + r.stars, 0);
+      const ratingAvg = ratingCount > 0 ? Number((totalStars / ratingCount).toFixed(2)) : 0;
+      const fiveStars = allRatings.filter((r) => r.stars === 5).length;
+      const fiveStarPercent =
+        ratingCount > 0 ? Number(((fiveStars / ratingCount) * 100).toFixed(1)) : 0;
+
+      const compliments: Record<string, number> = {};
+      for (const r of allRatings) {
+        for (const tag of r.tags) {
+          compliments[tag] = (compliments[tag] ?? 0) + 1;
+        }
+      }
+
+      await tx.user.update({
+        where: { id: toUserId },
+        data: {
+          ratingAvg,
+          ratingCount,
+          fiveStarPercent,
+          compliments,
+        },
+      });
+
       if (isPassenger && ride.driverId) {
-        const aggregate = await tx.rideRating.aggregate({
-          where: { toUserId: ride.driver!.userId },
-          _avg: { stars: true },
-        });
         await tx.driver.update({
           where: { id: ride.driverId },
-          data: { ratingAvg: Number((aggregate._avg.stars ?? 5).toFixed(2)) },
+          data: { ratingAvg },
         });
       }
 
-      return rating;
+      return {
+        rating,
+        summary: { ratingAvg, ratingCount, fiveStarPercent, compliments },
+      };
     });
   }
 
   async getActiveRide(userId: string, driverId?: string | null) {
-    return this.prisma.ride.findFirst({
+    let resolvedDriverId = driverId ?? null;
+    if (!resolvedDriverId) {
+      const driver = await this.prisma.driver.findUnique({
+        where: { userId },
+        select: { id: true },
+      });
+      resolvedDriverId = driver?.id ?? null;
+    }
+
+    const ride = await this.prisma.ride.findFirst({
       where: {
         status: { in: ACTIVE_RIDE_STATUSES },
-        OR: [{ passengerId: userId }, ...(driverId ? [{ driverId }] : [])],
+        OR: [{ passengerId: userId }, ...(resolvedDriverId ? [{ driverId: resolvedDriverId }] : [])],
       },
       include: {
         driver: {
           include: { user: { select: { name: true, phone: true } } },
         },
-        passenger: { select: { id: true, name: true, phone: true } },
+        passenger: { select: { id: true, name: true, phone: true, ratingAvg: true } },
         offers: {
           where: { status: OfferStatus.PENDING, expiresAt: { gt: new Date() } },
           include: {
-            driver: { include: { user: { select: { name: true } } } },
+            driver: { include: { user: { select: { name: true, phone: true } } } },
           },
           orderBy: { createdAt: 'desc' },
         },
       },
       orderBy: { createdAt: 'desc' },
     });
+
+    if (!ride) return null;
+    return this.formatActiveRide(ride);
   }
 
   async getHistory(userId: string, driverId?: string | null) {
-    return this.prisma.ride.findMany({
+    let resolvedDriverId = driverId ?? null;
+    if (!resolvedDriverId) {
+      const driver = await this.prisma.driver.findUnique({
+        where: { userId },
+        select: { id: true },
+      });
+      resolvedDriverId = driver?.id ?? null;
+    }
+
+    const rides = await this.prisma.ride.findMany({
       where: {
         status: { in: [RideStatus.COMPLETED, RideStatus.CANCELLED] },
-        OR: [{ passengerId: userId }, ...(driverId ? [{ driverId }] : [])],
+        OR: [{ passengerId: userId }, ...(resolvedDriverId ? [{ driverId: resolvedDriverId }] : [])],
       },
       include: {
         driver: {
@@ -627,6 +854,8 @@ export class RidesBiddingService {
       orderBy: { createdAt: 'desc' },
       take: 50,
     });
+
+    return rides.map((ride) => this.formatRideResponse(ride));
   }
 
   async getRideById(rideId: string, userId: string, driverId?: string | null) {
@@ -634,7 +863,7 @@ export class RidesBiddingService {
       where: { id: rideId },
       include: {
         driver: { include: { user: { select: { name: true, phone: true } } } },
-        passenger: { select: { id: true, name: true, phone: true } },
+        passenger: { select: { id: true, name: true, phone: true, ratingAvg: true } },
         offers: true,
         ratings: true,
       },
@@ -649,7 +878,107 @@ export class RidesBiddingService {
       throwRpcHttpError(HttpStatus.FORBIDDEN, 'No autorizado para consultar este viaje');
     }
 
-    return ride;
+    return this.formatActiveRide(ride);
+  }
+
+  private async findNearbyOnlineDriverIds(
+    lat: number,
+    lng: number,
+    radiusKm: number,
+  ): Promise<string[]> {
+    const freshCutoff = new Date(Date.now() - 2 * 60 * 1000);
+    const candidates = await this.prisma.driver.findMany({
+      where: {
+        isOnline: true,
+        isAvailable: true,
+        status: DriverStatus.AVAILABLE,
+        locationUpdatedAt: { gt: freshCutoff },
+        currentLat: { not: null },
+        currentLng: { not: null },
+      },
+      select: { id: true, currentLat: true, currentLng: true },
+    });
+
+    const ids: string[] = [];
+    for (const driver of candidates) {
+      const meta = await this.redis.getDriverLocation(driver.id);
+      const dLat = meta?.lat ?? driver.currentLat!;
+      const dLng = meta?.lng ?? driver.currentLng!;
+      if (calculateHaversineKm(lat, lng, dLat, dLng) <= radiusKm) {
+        ids.push(driver.id);
+      }
+    }
+    return ids;
+  }
+
+  private async formatActiveRide(ride: any) {
+    const liveLocation = ride.driverId ? await this.redis.getDriverLocation(ride.driverId) : null;
+
+    return {
+      ...this.formatRideResponse(ride),
+      driver: ride.driver
+        ? {
+            id: ride.driver.id,
+            name: ride.driver.user?.name ?? null,
+            taxiNumber: ride.driver.taxiNumber,
+            concessionPlate: ride.driver.concessionPlate,
+            vehicleModel: ride.driver.vehicleModel,
+            vehicleColor: ride.driver.vehicleColor ?? null,
+            phone: ride.driver.user?.phone ?? null,
+            driverPhotoUrl: ride.driver.driverPhotoUrl,
+            taxiPhotoUrl: ride.driver.taxiPhotoUrl,
+            ratingAvg: ride.driver.ratingAvg,
+            completedTrips: ride.driver.completedTrips,
+            lat: liveLocation?.lat ?? ride.driver.currentLat ?? null,
+            lng: liveLocation?.lng ?? ride.driver.currentLng ?? null,
+            bearing: liveLocation?.bearing ?? ride.driver.currentBearing ?? 0,
+          }
+        : null,
+      passenger: ride.passenger
+        ? {
+            id: ride.passenger.id,
+            name: ride.passenger.name,
+            phone: ride.passenger.phone ?? null,
+            ratingAvg: ride.passenger.ratingAvg ?? 0,
+          }
+        : null,
+      ...(ride.offers
+        ? {
+            offers: ride.offers.map((o: any) => ({
+              id: o.id,
+              rideId: o.rideId,
+              driverId: o.driverId,
+              driverName: o.driver?.user?.name ?? null,
+              taxiNumber: o.driver?.taxiNumber ?? null,
+              concessionPlate: o.driver?.concessionPlate ?? null,
+              vehicleModel: o.driver?.vehicleModel ?? null,
+              ratingAvg: o.driver?.ratingAvg ?? 0,
+              completedTrips: o.driver?.completedTrips ?? 0,
+              driverPhotoUrl: o.driver?.driverPhotoUrl ?? null,
+              phone: o.driver?.user?.phone ?? null,
+              offeredPriceMxn: Number(o.offeredPriceMxn),
+              etaMinutes: o.etaMinutes,
+              note: o.note,
+              status: o.status,
+              expiresAt: o.expiresAt,
+              lat: o.driver?.currentLat ?? null,
+              lng: o.driver?.currentLng ?? null,
+            })),
+          }
+        : {}),
+    };
+  }
+
+  private formatRideResponse(ride: any) {
+    return {
+      ...ride,
+      distanceKm: ride.distanceKm !== null && ride.distanceKm !== undefined ? Number(ride.distanceKm) : null,
+      suggestedFareMxn: Number(ride.suggestedFareMxn),
+      agreedFareMxn:
+        ride.agreedFareMxn !== null && ride.agreedFareMxn !== undefined
+          ? Number(ride.agreedFareMxn)
+          : null,
+    };
   }
 
   private async broadcastRideStatus(ride: {
@@ -658,15 +987,16 @@ export class RidesBiddingService {
     passengerId: string;
     driverId: string | null;
     agreedFareMxn: unknown;
+    pinCode: string;
     cancelReason: string | null;
   }) {
     const payload = {
       rideId: ride.id,
       status: ride.status,
-      driverId: ride.driverId,
       agreedFareMxn: ride.agreedFareMxn ? Number(ride.agreedFareMxn) : null,
+      pinCode: ride.pinCode,
+      driverId: ride.driverId,
       cancelReason: ride.cancelReason,
-      updatedAt: new Date().toISOString(),
     };
 
     const rooms = [SOCKET_ROOMS.ride(ride.id), SOCKET_ROOMS.user(ride.passengerId)];
