@@ -764,12 +764,15 @@ export class RidesBiddingService {
       const fiveStarPercent =
         ratingCount > 0 ? Number(((fiveStars / ratingCount) * 100).toFixed(1)) : 0;
 
-      const compliments: Record<string, number> = {};
+      const complimentCounts: Record<string, number> = {};
       for (const r of allRatings) {
         for (const tag of r.tags) {
-          compliments[tag] = (compliments[tag] ?? 0) + 1;
+          complimentCounts[tag] = (complimentCounts[tag] ?? 0) + 1;
         }
       }
+      const compliments = Object.entries(complimentCounts)
+        .sort((a, b) => b[1] - a[1])
+        .map(([tag]) => tag);
 
       await tx.user.update({
         where: { id: toUserId },

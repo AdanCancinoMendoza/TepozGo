@@ -19,7 +19,7 @@ CREATE INDEX IF NOT EXISTS idx_offers_ride_status ON public.ride_offers (ride_id
 CREATE INDEX IF NOT EXISTS idx_messages_ride_created ON public.ride_messages (ride_id, created_at ASC);
 CREATE INDEX IF NOT EXISTS idx_safety_events_geom ON public.safety_events USING GIST (geom);
 
--- 3. Restricción CHECK en estrellas (1..5)
+-- 3. Restricciones CHECK
 DO $$
 BEGIN
   IF NOT EXISTS (
@@ -27,6 +27,21 @@ BEGIN
   ) THEN
     ALTER TABLE public.ride_ratings
       ADD CONSTRAINT chk_ride_ratings_stars_range CHECK (stars BETWEEN 1 AND 5);
+  END IF;
+
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_constraint WHERE conname = 'chk_featured_spots_status'
+  ) THEN
+    ALTER TABLE public.featured_spots
+      ADD CONSTRAINT chk_featured_spots_status
+      CHECK (status IN ('PENDING_REVIEW', 'APPROVED', 'REJECTED'));
+  END IF;
+
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_constraint WHERE conname = 'chk_featured_spot_ratings_stars'
+  ) THEN
+    ALTER TABLE public.featured_spot_ratings
+      ADD CONSTRAINT chk_featured_spot_ratings_stars CHECK (stars >= 1 AND stars <= 5);
   END IF;
 END $$;
 

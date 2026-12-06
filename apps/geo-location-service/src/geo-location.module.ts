@@ -4,6 +4,7 @@ import { ClientsModule } from '@nestjs/microservices';
 import { SERVICE_TOKENS } from '@app/common';
 import { DatabaseModule } from '@app/database';
 import { RedisModule, buildNestRedisMicroserviceOptions } from '@app/redis';
+import { FeaturedSpotsService } from './featured-spots.service';
 import { GeoLocationController } from './geo-location.controller';
 import { GeoLocationService } from './geo-location.service';
 
@@ -20,6 +21,6 @@ import { GeoLocationService } from './geo-location.service';
     ]),
   ],
   controllers: [GeoLocationController],
-  providers: [GeoLocationService],
+  providers: [GeoLocationService, FeaturedSpotsService],
 })
 export class GeoLocationModule {}

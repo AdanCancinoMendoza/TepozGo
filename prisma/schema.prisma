@@ -83,19 +83,22 @@ model User {
   ratingAvg           Float        @default(0) @map("rating_avg")
   ratingCount         Int          @default(0) @map("rating_count")
   fiveStarPercent     Float        @default(0) @map("five_star_percent")
-  compliments         Json?        @default("{}")
+  compliments         Json?        @default("[]")
   createdAt           DateTime     @default(now()) @map("created_at")
   updatedAt           DateTime     @updatedAt @map("updated_at")
 
-  driver          Driver?
-  savedPlaces     SavedPlace[]
-  passengerRides  Ride[]          @relation("PassengerRides")
-  sentMessages    RideMessage[]   @relation("SentMessages")
-  ratingsGiven    RideRating[]    @relation("RatingsGiven")
-  ratingsReceived RideRating[]    @relation("RatingsReceived")
-  shareLinks      RideShareLink[]
-  safetyEvents    SafetyEvent[]
-  refreshTokens   RefreshToken[]
+  driver               Driver?
+  savedPlaces          SavedPlace[]
+  passengerRides       Ride[]               @relation("PassengerRides")
+  sentMessages         RideMessage[]        @relation("SentMessages")
+  ratingsGiven         RideRating[]         @relation("RatingsGiven")
+  ratingsReceived      RideRating[]         @relation("RatingsReceived")
+  shareLinks           RideShareLink[]
+  safetyEvents         SafetyEvent[]
+  refreshTokens        RefreshToken[]
+  createdFeaturedSpots FeaturedSpot[]       @relation("CreatedFeaturedSpots")
+  reviewedFeaturedSpots FeaturedSpot[]      @relation("ReviewedFeaturedSpots")
+  featuredSpotRatings  FeaturedSpotRating[]
 
   @@map("users")
 }
@@ -298,4 +301,46 @@ model SafetyEvent {
   @@index([rideId, category])
   @@index([status, createdAt])
   @@map("safety_events")
+}
+
+model FeaturedSpot {
+  id              String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  externalKey     String?   @unique @map("external_key")
+  name            String
+  municipality    String
+  category        String    @default("Destacado")
+  description     String?
+  address         String?
+  lat             Float
+  lng             Float
+  status          String    @default("PENDING_REVIEW")
+  rejectionReason String?   @map("rejection_reason")
+  createdBy       String?   @map("created_by") @db.Uuid
+  reviewedBy      String?   @map("reviewed_by") @db.Uuid
+  reviewedAt      DateTime? @map("reviewed_at")
+  ratingAvg       Float     @default(0) @map("rating_avg")
+  ratingCount     Int       @default(0) @map("rating_count")
+  createdAt       DateTime  @default(now()) @map("created_at")
+  updatedAt       DateTime  @updatedAt @map("updated_at")
+
+  createdByUser  User? @relation("CreatedFeaturedSpots", fields: [createdBy], references: [id], onDelete: SetNull)
+  reviewedByUser User? @relation("ReviewedFeaturedSpots", fields: [reviewedBy], references: [id], onDelete: SetNull)
+
+  @@index([status], map: "idx_featured_spots_status")
+  @@map("featured_spots")
+}
+
+model FeaturedSpotRating {
+  id        String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  spotKey   String   @map("spot_key")
+  userId    String   @map("user_id") @db.Uuid
+  stars     Int
+  comment   String?
+  createdAt DateTime @default(now()) @map("created_at")
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([spotKey, userId], map: "uq_featured_spot_rating_once")
+  @@index([spotKey], map: "idx_featured_spot_ratings_key")
+  @@map("featured_spot_ratings")
 }

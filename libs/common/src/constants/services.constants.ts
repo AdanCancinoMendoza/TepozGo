@@ -41,6 +41,15 @@ export const GEO_PATTERNS = {
   LOCALITY_PLACES: 'geo.locality_places',
 } as const;
 
+export const SPOTS_PATTERNS = {
+  NEARBY: 'spots.nearby',
+  RATE: 'spots.rate',
+  CREATE: 'spots.create',
+  MINE: 'spots.mine',
+  ADMIN_LIST: 'spots.admin_list',
+  ADMIN_REVIEW: 'spots.admin_review',
+} as const;
+
 export const RIDES_PATTERNS = {
   CREATE_RIDE: 'rides.create',
   CREATE_OFFER: 'rides.create_offer',

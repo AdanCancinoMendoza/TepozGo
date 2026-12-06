@@ -10,3 +10,4 @@ export * from './dto/drivers.dto';
 export * from './dto/geo.dto';
 export * from './dto/rides.dto';
 export * from './dto/chat-safety.dto';
+export * from './dto/spots.dto';

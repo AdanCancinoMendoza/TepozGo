@@ -38,8 +38,12 @@ export class AuthUsersService {
   }
 
   async googleLogin(dto: GoogleLoginDto) {
-    const clientId = this.config.get<string>('GOOGLE_CLIENT_ID');
-    if (!clientId) {
+    const audiences = [
+      this.config.get<string>('GOOGLE_CLIENT_ID'),
+      this.config.get<string>('GOOGLE_ANDROID_CLIENT_ID'),
+    ].filter((value): value is string => Boolean(value && value.trim()));
+
+    if (audiences.length === 0) {
       throwRpcHttpError(
         HttpStatus.SERVICE_UNAVAILABLE,
         'GOOGLE_CLIENT_ID no está configurado en el servidor',
@@ -50,30 +54,35 @@ export class AuthUsersService {
     try {
       const ticket = await this.googleClient.verifyIdToken({
         idToken: dto.idToken,
-        audience: clientId,
+        audience: audiences,
       });
       payload = ticket.getPayload();
     } catch {
       throwRpcHttpError(HttpStatus.UNAUTHORIZED, 'Google idToken inválido o expirado');
     }
 
-    if (!payload?.email) {
-      throwRpcHttpError(HttpStatus.UNAUTHORIZED, 'El token de Google no contiene email');
+    if (!payload?.email || payload.email_verified === false) {
+      throwRpcHttpError(
+        HttpStatus.UNAUTHORIZED,
+        'El token de Google no contiene un correo verificado',
+      );
     }
+
+    const emailLower = payload.email.toLowerCase();
 
     let user = await this.prisma.user.findFirst({
       where: {
         OR: [
           ...(payload.sub ? [{ googleSub: payload.sub }] : []),
-          { email: payload.email.toLowerCase() },
+          { email: emailLower },
         ],
       },
     });
     if (!user) {
       user = await this.prisma.user.create({
         data: {
-          name: payload.name || payload.email.split('@')[0],
-          email: payload.email.toLowerCase(),
+          name: payload.name || emailLower.split('@')[0],
+          email: emailLower,
           googleSub: payload.sub,
           avatarUrl: payload.picture,
           authProvider: AuthProvider.GOOGLE,
@@ -260,7 +269,10 @@ export class AuthUsersService {
     }
 
     const { passwordHash: _ignored, ...safeUser } = user;
-    return safeUser;
+    return {
+      ...safeUser,
+      compliments: this.normalizeCompliments(safeUser.compliments),
+    };
   }
 
   async updateMe(userId: string, dto: UpdateProfileDto) {
@@ -276,7 +288,10 @@ export class AuthUsersService {
     });
 
     const { passwordHash: _ignored, ...safeUser } = updated;
-    return safeUser;
+    return {
+      ...safeUser,
+      compliments: this.normalizeCompliments(safeUser.compliments),
+    };
   }
 
   async getPlaces(userId: string) {
@@ -384,9 +399,24 @@ export class AuthUsersService {
     return {
       accessToken,
       refreshToken,
-      user: safeUser,
+      user: {
+        ...safeUser,
+        compliments: this.normalizeCompliments(safeUser.compliments),
+      },
       driverId: driver?.id ?? null,
     };
+  }
+
+  private normalizeCompliments(value: unknown): string[] {
+    if (Array.isArray(value)) {
+      return value.map((item) => String(item));
+    }
+    if (value && typeof value === 'object') {
+      return Object.entries(value as Record<string, number>)
+        .sort((a, b) => Number(b[1]) - Number(a[1]))
+        .map(([tag]) => tag);
+    }
+    return [];
   }
 
   private sha256(value: string): string {

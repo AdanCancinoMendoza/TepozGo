@@ -46,6 +46,8 @@ services:
         value: '*'
       - key: GOOGLE_CLIENT_ID
         sync: false
+      - key: GOOGLE_ANDROID_CLIENT_ID
+        sync: false
       - key: FIREBASE_PROJECT_ID
         sync: false
       - key: FIREBASE_CLIENT_EMAIL
