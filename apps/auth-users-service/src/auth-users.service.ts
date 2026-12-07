@@ -101,7 +101,17 @@ export class AuthUsersService {
       });
     }
 
+    this.assertUserAccountActive(user);
     return this.issueTokenPair(user);
+  }
+
+  private assertUserAccountActive(user: { isActive: boolean; suspendedUntil: Date | null }) {
+    if (!user.isActive || (user.suspendedUntil && user.suspendedUntil > new Date())) {
+      throwRpcHttpError(
+        HttpStatus.FORBIDDEN,
+        'Tu cuenta se encuentra desactivada o suspendida. Comunícate con soporte TepozGo.',
+      );
+    }
   }
 
   async sendOtp(dto: SendOtpDto) {
@@ -150,6 +160,7 @@ export class AuthUsersService {
       });
     }
 
+    this.assertUserAccountActive(user);
     return this.issueTokenPair(user);
   }
 
@@ -214,6 +225,7 @@ export class AuthUsersService {
       throwRpcHttpError(HttpStatus.UNAUTHORIZED, 'Credenciales inválidas');
     }
 
+    this.assertUserAccountActive(user);
     return this.issueTokenPair(user);
   }
 
@@ -237,6 +249,8 @@ export class AuthUsersService {
     if (!user) {
       throwRpcHttpError(HttpStatus.UNAUTHORIZED, 'Usuario no encontrado');
     }
+
+    this.assertUserAccountActive(user);
 
     await this.prisma.refreshToken.update({
       where: { id: stored.id },

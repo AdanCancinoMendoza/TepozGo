@@ -43,8 +43,13 @@ export function estimateEtaMinutes(distanceKm: number, speedKmh = AVERAGE_CITY_S
 }
 
 export function isNightHour(date: Date = new Date()): boolean {
-  // Hora local México (UTC-6 aproximado si el servidor está en UTC)
-  const hour = date.getHours();
+  // Hora exacta en zona horaria America/Mexico_City independientemente de UTC del servidor
+  const hourStr = new Intl.DateTimeFormat('en-US', {
+    timeZone: 'America/Mexico_City',
+    hour: 'numeric',
+    hour12: false,
+  }).format(date);
+  const hour = Number(hourStr) % 24;
   return hour >= 22 || hour < 6;
 }
 

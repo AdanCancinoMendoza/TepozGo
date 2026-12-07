@@ -5,6 +5,7 @@ import { AuthProvider, DriverStatus, RideStatus, UserRole } from '@prisma/client
 import * as bcrypt from 'bcryptjs';
 import { createHash } from 'crypto';
 import {
+  DriverTopUpDto,
   DriverUploadUrlDto,
   JwtPayload,
   REALTIME_CHANNEL,
@@ -12,6 +13,7 @@ import {
   RegisterDriverDto,
   SOCKET_EVENTS,
   SOCKET_ROOMS,
+  UpdateDriverDocumentsDto,
   UpdateDriverOnlineStatusDto,
   throwRpcHttpError,
 } from '@app/common';
@@ -180,7 +182,20 @@ export class DriversFleetService {
     const driver = await this.prisma.driver.findUnique({
       where: { userId },
       include: {
-        user: { select: { id: true, name: true, email: true, phone: true } },
+        user: {
+          select: {
+            id: true,
+            name: true,
+            email: true,
+            phone: true,
+            role: true,
+            isActive: true,
+            ratingAvg: true,
+            ratingCount: true,
+            fiveStarPercent: true,
+            compliments: true,
+          },
+        },
       },
     });
 
@@ -188,12 +203,16 @@ export class DriversFleetService {
       throwRpcHttpError(HttpStatus.NOT_FOUND, 'Perfil de conductor no encontrado');
     }
 
+    const walletBalanceMxn = Number(driver.walletBalanceMxn ?? 0);
+    const creditLimitMxn = Number(driver.creditLimitMxn ?? 10);
+
     return {
       id: driver.id,
       userId: driver.userId,
       name: driver.user.name,
       email: driver.user.email,
       phone: driver.user.phone,
+      role: driver.user.role,
       taxiNumber: driver.taxiNumber,
       concessionPlate: driver.concessionPlate,
       vehicleModel: driver.vehicleModel,
@@ -203,10 +222,19 @@ export class DriversFleetService {
       taxiPhotoUrl: driver.taxiPhotoUrl,
       isOnline: driver.isOnline,
       isAvailable: driver.isAvailable,
+      isActive: driver.user.isActive,
       status: driver.status,
       verificationStatus: driver.verificationStatus,
+      verificationNotes: driver.verificationNotes,
       isVerified: driver.isVerified,
-      ratingAvg: driver.ratingAvg,
+      verifiedAt: driver.verifiedAt,
+      walletBalanceMxn,
+      billingStatus: driver.billingStatus,
+      creditLimitMxn,
+      ratingAvg: driver.ratingAvg || driver.user.ratingAvg,
+      ratingCount: driver.user.ratingCount,
+      fiveStarPercent: driver.user.fiveStarPercent,
+      compliments: Array.isArray(driver.user.compliments) ? driver.user.compliments : [],
       completedTrips: driver.completedTrips,
       currentLat: driver.currentLat,
       currentLng: driver.currentLng,
@@ -218,16 +246,40 @@ export class DriversFleetService {
   }
 
   async updateOnlineStatus(userId: string, dto: UpdateDriverOnlineStatusDto) {
-    const driver = await this.prisma.driver.findUnique({ where: { userId } });
+    const driver = await this.prisma.driver.findUnique({
+      where: { userId },
+      include: { user: { select: { isActive: true, suspendedUntil: true } } },
+    });
     if (!driver) {
       throwRpcHttpError(HttpStatus.NOT_FOUND, 'Perfil de conductor no encontrado');
     }
 
-    if (driver.status === DriverStatus.SUSPENDED) {
+    if (
+      !driver.user.isActive ||
+      (driver.user.suspendedUntil && driver.user.suspendedUntil > new Date()) ||
+      driver.status === DriverStatus.SUSPENDED ||
+      driver.verificationStatus.toUpperCase() === 'SUSPENDED'
+    ) {
       throwRpcHttpError(
         HttpStatus.FORBIDDEN,
-        'Tu cuenta de conductor se encuentra suspendida temporalmente',
+        'Tu cuenta de conductor se encuentra suspendida o desactivada',
       );
+    }
+
+    if (dto.isOnline) {
+      if (!driver.isVerified || driver.verificationStatus.toUpperCase() !== 'APPROVED') {
+        throwRpcHttpError(
+          HttpStatus.FORBIDDEN,
+          'Tu cuenta aún no está aprobada para conectarte y recibir viajes',
+        );
+      }
+
+      if (driver.billingStatus.toUpperCase() === 'FROZEN') {
+        throwRpcHttpError(
+          HttpStatus.PAYMENT_REQUIRED,
+          'Tu monedero está congelado (FROZEN). Recarga saldo para volver a conectarte',
+        );
+      }
     }
 
     const activeRide = await this.prisma.ride.findFirst({
@@ -309,12 +361,20 @@ export class DriversFleetService {
   }
 
   async updateStatus(userId: string, status: DriverStatus) {
-    const driver = await this.prisma.driver.findUnique({ where: { userId } });
+    const driver = await this.prisma.driver.findUnique({
+      where: { userId },
+      include: { user: { select: { isActive: true, suspendedUntil: true } } },
+    });
     if (!driver) {
       throwRpcHttpError(HttpStatus.NOT_FOUND, 'Perfil de conductor no encontrado');
     }
 
-    if (driver.status === DriverStatus.SUSPENDED) {
+    if (
+      !driver.user.isActive ||
+      (driver.user.suspendedUntil && driver.user.suspendedUntil > new Date()) ||
+      driver.status === DriverStatus.SUSPENDED ||
+      driver.verificationStatus.toUpperCase() === 'SUSPENDED'
+    ) {
       throwRpcHttpError(
         HttpStatus.FORBIDDEN,
         'Tu cuenta de conductor se encuentra suspendida temporalmente',
@@ -322,6 +382,38 @@ export class DriversFleetService {
     }
 
     const isOnline = status === DriverStatus.AVAILABLE || status === DriverStatus.BUSY;
+    if (isOnline) {
+      if (!driver.isVerified || driver.verificationStatus.toUpperCase() !== 'APPROVED') {
+        throwRpcHttpError(
+          HttpStatus.FORBIDDEN,
+          'Tu cuenta aún no está aprobada para conectarte y recibir viajes',
+        );
+      }
+      if (driver.billingStatus.toUpperCase() === 'FROZEN') {
+        throwRpcHttpError(
+          HttpStatus.PAYMENT_REQUIRED,
+          'Tu monedero está congelado (FROZEN). Recarga saldo para volver a conectarte',
+        );
+      }
+    }
+
+    if (status === DriverStatus.AVAILABLE) {
+      const activeRide = await this.prisma.ride.findFirst({
+        where: {
+          driverId: driver.id,
+          status: {
+            in: [RideStatus.APPROACHING_PICKUP, RideStatus.ARRIVED_AT_PICKUP, RideStatus.IN_TRIP],
+          },
+        },
+        select: { id: true },
+      });
+      if (activeRide) {
+        throwRpcHttpError(
+          HttpStatus.CONFLICT,
+          'No puedes marcarte como disponible mientras tienes un viaje activo',
+        );
+      }
+    }
     const isAvailable = status === DriverStatus.AVAILABLE;
 
     const updated = await this.prisma.driver.update({
@@ -436,5 +528,250 @@ export class DriversFleetService {
           ? this.storage.getPublicUrl(dto.bucket, objectPath)
           : null,
     };
+  }
+
+  // ============================================================================
+  // Cartera Prepago ($1 MXN / viaje), Ganancias, Calificaciones y Reenvío Docs
+  // ============================================================================
+
+  async getWalletSummary(userId: string) {
+    const driver = await this.prisma.driver.findUnique({ where: { userId } });
+    if (!driver) {
+      throwRpcHttpError(HttpStatus.NOT_FOUND, 'Perfil de conductor no encontrado');
+    }
+
+    const walletBalanceMxn = Number(driver.walletBalanceMxn ?? 0);
+    const creditLimitMxn = Number(driver.creditLimitMxn ?? 10);
+    const feePerRideMxn = 1.0;
+    const availableRides = Math.max(0, Math.floor((walletBalanceMxn + creditLimitMxn) / feePerRideMxn));
+    const speiClabe = this.config.get<string>('TEPOZGO_SPEI_CLABE', '646180110400000001');
+    const unitRef = driver.taxiNumber.replace(/[^A-Za-z0-9]/g, '').toUpperCase().slice(0, 12);
+
+    return {
+      walletBalanceMxn,
+      billingStatus: driver.billingStatus,
+      feePerRideMxn,
+      availableRides,
+      creditLimitMxn,
+      speiClabe,
+      speiReference: `TEPOZ-${unitRef || driver.id.slice(0, 6).toUpperCase()}`,
+    };
+  }
+
+  async getWalletLedger(userId: string, limit = 50, offset = 0) {
+    const driver = await this.prisma.driver.findUnique({
+      where: { userId },
+      select: { id: true },
+    });
+    if (!driver) {
+      throwRpcHttpError(HttpStatus.NOT_FOUND, 'Perfil de conductor no encontrado');
+    }
+
+    const entries = await this.prisma.driverWalletLedger.findMany({
+      where: { driverId: driver.id },
+      orderBy: { createdAt: 'desc' },
+      take: Math.min(100, Math.max(1, limit)),
+      skip: Math.max(0, offset),
+    });
+
+    return entries.map((e) => ({
+      id: e.id,
+      type: e.type,
+      amountMxn: Number(e.amountMxn),
+      description: e.description,
+      balanceAfterMxn: Number(e.balanceAfterMxn),
+      createdAt: e.createdAt.toISOString(),
+    }));
+  }
+
+  async getEarningsSummary(userId: string) {
+    const driver = await this.prisma.driver.findUnique({
+      where: { userId },
+      select: { id: true },
+    });
+    if (!driver) {
+      throwRpcHttpError(HttpStatus.NOT_FOUND, 'Perfil de conductor no encontrado');
+    }
+
+    // Inicio de hoy en America/Mexico_City (UTC-6 estándar) y ventana de 7 días
+    const now = new Date();
+    const mxDateParts = new Intl.DateTimeFormat('en-CA', {
+      timeZone: 'America/Mexico_City',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+    }).format(now);
+    const startOfToday = new Date(`${mxDateParts}T00:00:00-06:00`);
+    const startOfWeek = new Date(startOfToday.getTime() - 6 * 24 * 60 * 60 * 1000);
+
+    const rides = await this.prisma.ride.findMany({
+      where: {
+        driverId: driver.id,
+        status: RideStatus.COMPLETED,
+        completedAt: { gte: startOfWeek },
+      },
+      select: {
+        agreedFareMxn: true,
+        suggestedFareMxn: true,
+        completedAt: true,
+      },
+    });
+
+    let todayCashMxn = 0;
+    let todayRides = 0;
+    let weekCashMxn = 0;
+    let weekRides = 0;
+
+    for (const r of rides) {
+      const fare = Number(r.agreedFareMxn ?? r.suggestedFareMxn ?? 0);
+      weekCashMxn += fare;
+      weekRides += 1;
+      if (r.completedAt && r.completedAt >= startOfToday) {
+        todayCashMxn += fare;
+        todayRides += 1;
+      }
+    }
+
+    return {
+      todayCashMxn,
+      todayRides,
+      todayFeesMxn: todayRides * 1.0,
+      weekCashMxn,
+      weekRides,
+      weekFeesMxn: weekRides * 1.0,
+    };
+  }
+
+  async requestWalletTopUp(userId: string, dto: DriverTopUpDto) {
+    const driver = await this.prisma.driver.findUnique({ where: { userId } });
+    if (!driver) {
+      throwRpcHttpError(HttpStatus.NOT_FOUND, 'Perfil de conductor no encontrado');
+    }
+
+    const amountMxn = Math.round(dto.amountMxn);
+    const method = dto.method ?? 'SPEI';
+    const speiClabe = this.config.get<string>('TEPOZGO_SPEI_CLABE', '646180110400000001');
+    const unitRef = driver.taxiNumber.replace(/[^A-Za-z0-9]/g, '').toUpperCase().slice(0, 8);
+    const speiReference = `SPEI-${unitRef || driver.id.slice(0, 6).toUpperCase()}-${Date.now().toString().slice(-4)}`;
+
+    const payment = await this.prisma.driverPayment.create({
+      data: {
+        driverId: driver.id,
+        amountMxn,
+        coinsCredited: amountMxn,
+        method,
+        status: 'PENDING',
+        reference: speiReference,
+        notes: `Solicitud de recarga desde App Taxista (${method})`,
+      },
+    });
+
+    return {
+      id: payment.id,
+      amountMxn,
+      status: payment.status,
+      paymentUrl: null,
+      speiClabe,
+      speiReference,
+      message:
+        'Solicitud registrada. En cuanto administración valide tu pago, tus monedas se acreditarán automáticamente.',
+    };
+  }
+
+  async getDriverRatings(userId: string, limit = 20, offset = 0) {
+    const driver = await this.prisma.driver.findUnique({
+      where: { userId },
+      include: {
+        user: { select: { id: true, ratingAvg: true, ratingCount: true } },
+      },
+    });
+    if (!driver) {
+      throwRpcHttpError(HttpStatus.NOT_FOUND, 'Perfil de conductor no encontrado');
+    }
+
+    const [allStarsAndTags, recent] = await Promise.all([
+      this.prisma.rideRating.findMany({
+        where: { toUserId: driver.userId },
+        select: { stars: true, tags: true },
+      }),
+      this.prisma.rideRating.findMany({
+        where: { toUserId: driver.userId },
+        orderBy: { createdAt: 'desc' },
+        take: Math.min(100, Math.max(1, limit)),
+        skip: Math.max(0, offset),
+        include: {
+          fromUser: { select: { name: true } },
+        },
+      }),
+    ]);
+
+    const breakdown: Record<'5' | '4' | '3' | '2' | '1', number> = {
+      '5': 0,
+      '4': 0,
+      '3': 0,
+      '2': 0,
+      '1': 0,
+    };
+    const tagCounts: Record<string, number> = {};
+
+    for (const r of allStarsAndTags) {
+      const key = String(Math.min(5, Math.max(1, r.stars))) as '5' | '4' | '3' | '2' | '1';
+      breakdown[key] += 1;
+      for (const tag of r.tags) {
+        tagCounts[tag] = (tagCounts[tag] ?? 0) + 1;
+      }
+    }
+
+    const topTags = Object.entries(tagCounts)
+      .sort((a, b) => b[1] - a[1])
+      .slice(0, 8)
+      .map(([tag, count]) => ({ tag, count }));
+
+    return {
+      averageRating: driver.ratingAvg || driver.user.ratingAvg || 0,
+      ratingCount: allStarsAndTags.length,
+      breakdown,
+      topTags,
+      recentReviews: recent.map((r) => ({
+        id: r.id,
+        rideId: r.rideId,
+        stars: r.stars,
+        tags: r.tags,
+        comment: r.comment,
+        passengerName: r.fromUser?.name ?? 'Pasajero TepozGo',
+        createdAt: r.createdAt.toISOString(),
+      })),
+    };
+  }
+
+  async updateDriverDocuments(userId: string, dto: UpdateDriverDocumentsDto) {
+    const driver = await this.prisma.driver.findUnique({ where: { userId } });
+    if (!driver) {
+      throwRpcHttpError(HttpStatus.NOT_FOUND, 'Perfil de conductor no encontrado');
+    }
+
+    const updated = await this.prisma.driver.update({
+      where: { id: driver.id },
+      data: {
+        ...(dto.taxiNumber?.trim() ? { taxiNumber: dto.taxiNumber.trim() } : {}),
+        ...(dto.concessionPlate?.trim()
+          ? { concessionPlate: dto.concessionPlate.trim().toUpperCase() }
+          : {}),
+        ...(dto.vehicleModel?.trim() ? { vehicleModel: dto.vehicleModel.trim() } : {}),
+        ...(dto.vehicleColor?.trim() ? { vehicleColor: dto.vehicleColor.trim() } : {}),
+        ...(dto.licenseNumber?.trim()
+          ? { licenseNumber: dto.licenseNumber.trim().toUpperCase() }
+          : {}),
+        ...(dto.driverPhotoUrl ? { driverPhotoUrl: dto.driverPhotoUrl } : {}),
+        ...(dto.taxiPhotoUrl ? { taxiPhotoUrl: dto.taxiPhotoUrl } : {}),
+        verificationStatus: 'PENDING',
+        verificationNotes: null,
+        isVerified: false,
+        isOnline: false,
+        status: DriverStatus.OFFLINE,
+      },
+    });
+
+    return this.getMyDriverProfile(updated.userId);
   }
 }

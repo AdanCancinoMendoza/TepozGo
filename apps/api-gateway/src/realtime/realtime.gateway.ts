@@ -97,9 +97,20 @@ export class RealtimeGateway
         secret: process.env.JWT_ACCESS_SECRET || 'dev-access-secret',
       });
 
+      const dbUser = await this.prisma.user.findUnique({
+        where: { id: payload.sub },
+        select: { id: true, role: true, isActive: true, suspendedUntil: true },
+      });
+
+      if (!dbUser || !dbUser.isActive || (dbUser.suspendedUntil && dbUser.suspendedUntil > new Date())) {
+        this.logger.warn(`Socket rechazado por cuenta desactivada/suspendida: ${payload.sub}`);
+        client.disconnect(true);
+        return;
+      }
+
       const user: AuthenticatedUser = {
-        userId: payload.sub,
-        role: payload.role,
+        userId: dbUser.id,
+        role: dbUser.role,
         driverId: payload.driverId ?? null,
         email: payload.email ?? null,
         phone: payload.phone ?? null,
@@ -111,19 +122,41 @@ export class RealtimeGateway
         const driver = user.driverId
           ? await this.prisma.driver.findUnique({
               where: { id: user.driverId },
-              select: { id: true, isOnline: true, isAvailable: true, status: true },
+              select: {
+                id: true,
+                isOnline: true,
+                isAvailable: true,
+                status: true,
+                isVerified: true,
+                verificationStatus: true,
+                billingStatus: true,
+              },
             })
           : await this.prisma.driver.findUnique({
               where: { userId: user.userId },
-              select: { id: true, isOnline: true, isAvailable: true, status: true },
+              select: {
+                id: true,
+                isOnline: true,
+                isAvailable: true,
+                status: true,
+                isVerified: true,
+                verificationStatus: true,
+                billingStatus: true,
+              },
             });
 
         if (driver) {
           user.driverId = driver.id;
           await client.join(SOCKET_ROOMS.driver(driver.id));
+          const canReceiveRides =
+            driver.isVerified &&
+            driver.verificationStatus.toUpperCase() === 'APPROVED' &&
+            driver.status !== DriverStatus.SUSPENDED &&
+            driver.billingStatus.toUpperCase() !== 'FROZEN';
           if (
-            (driver.isOnline && driver.isAvailable) ||
-            driver.status === DriverStatus.AVAILABLE
+            canReceiveRides &&
+            ((driver.isOnline && driver.isAvailable) ||
+              driver.status === DriverStatus.AVAILABLE)
           ) {
             await client.join(SOCKET_ROOMS.driversOnline());
           }
@@ -262,7 +295,10 @@ export class RealtimeGateway
     const user = client.data.user as AuthenticatedUser | undefined;
     if (!user || !body?.rideId) return;
 
-    client.to(SOCKET_ROOMS.ride(body.rideId)).emit(SOCKET_EVENTS.CHAT_TYPING, {
+    const rideRoom = SOCKET_ROOMS.ride(body.rideId);
+    if (!client.rooms.has(rideRoom)) return;
+
+    client.to(rideRoom).emit(SOCKET_EVENTS.CHAT_TYPING, {
       rideId: body.rideId,
       userId: user.userId,
       isTyping: Boolean(body.isTyping),

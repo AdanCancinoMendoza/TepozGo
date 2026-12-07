@@ -1,4 +1,4 @@
-import { Body, Controller, Inject, Post, UseGuards } from '@nestjs/common';
+import { Body, Controller, Get, Inject, Post, UseGuards } from '@nestjs/common';
 import { ClientProxy } from '@nestjs/microservices';
 import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
 import {
@@ -52,6 +52,13 @@ export class AuthController {
   @Post('refresh')
   refresh(@Body() dto: RefreshTokenDto) {
     return sendRpc(this.authClient, AUTH_PATTERNS.REFRESH, dto);
+  }
+
+  @Get('me')
+  @UseGuards(JwtAuthGuard)
+  @ApiBearerAuth()
+  getMe(@CurrentUser() user: AuthenticatedUser) {
+    return sendRpc(this.authClient, AUTH_PATTERNS.GET_ME, { userId: user.userId });
   }
 
   @Post('logout')

@@ -176,3 +176,71 @@ export class DriverUploadUrlDto {
   @IsNotEmpty()
   fileName!: string;
 }
+
+export class DriverTopUpDto {
+  @ApiProperty({ example: 100, minimum: 10, maximum: 5000 })
+  @Type(() => Number)
+  @IsNumber()
+  @Min(10)
+  @Max(5000)
+  amountMxn!: number;
+
+  @ApiPropertyOptional({ enum: ['SPEI', 'PAYMENT_LINK', 'ADMIN_VALIDATION', 'CASH'] })
+  @IsOptional()
+  @IsIn(['SPEI', 'PAYMENT_LINK', 'ADMIN_VALIDATION', 'CASH'])
+  method?: 'SPEI' | 'PAYMENT_LINK' | 'ADMIN_VALIDATION' | 'CASH' = 'SPEI';
+}
+
+export class DriverPaginationQueryDto {
+  @ApiPropertyOptional({ default: 20, minimum: 1, maximum: 100 })
+  @IsOptional()
+  @Type(() => Number)
+  @IsNumber()
+  @Min(1)
+  @Max(100)
+  limit?: number = 20;
+
+  @ApiPropertyOptional({ default: 0, minimum: 0 })
+  @IsOptional()
+  @Type(() => Number)
+  @IsNumber()
+  @Min(0)
+  offset?: number = 0;
+}
+
+export class UpdateDriverDocumentsDto {
+  @ApiPropertyOptional({ example: 'Unidad #142' })
+  @IsOptional()
+  @IsString()
+  taxiNumber?: string;
+
+  @ApiPropertyOptional({ example: 'TX-PUE-4829' })
+  @IsOptional()
+  @IsString()
+  concessionPlate?: string;
+
+  @ApiPropertyOptional({ example: 'Nissan Versa 2021' })
+  @IsOptional()
+  @IsString()
+  vehicleModel?: string;
+
+  @ApiPropertyOptional({ example: 'Amarillo' })
+  @IsOptional()
+  @IsString()
+  vehicleColor?: string;
+
+  @ApiPropertyOptional({ example: 'PUE-M-249153' })
+  @IsOptional()
+  @IsString()
+  licenseNumber?: string;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  driverPhotoUrl?: string;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  taxiPhotoUrl?: string;
+}

@@ -1,6 +1,7 @@
 import {
   Body,
   Controller,
+  ForbiddenException,
   Get,
   Inject,
   Param,
@@ -11,13 +12,15 @@ import {
 } from '@nestjs/common';
 import { ClientProxy } from '@nestjs/microservices';
 import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
-import { RideStatus } from '@prisma/client';
+import { RideStatus, UserRole } from '@prisma/client';
 import {
   AuthenticatedUser,
   CreateRideOfferDto,
   CurrentUser,
   DRIVERS_PATTERNS,
+  DriverPaginationQueryDto,
   DriverRestLocationDto,
+  DriverTopUpDto,
   GEO_PATTERNS,
   NearbyRidesQueryDto,
   RIDES_PATTERNS,
@@ -25,6 +28,7 @@ import {
   RegisterDriverAccountDto,
   SERVICE_TOKENS,
   StartRideDto,
+  UpdateDriverDocumentsDto,
   UpdateDriverOnlineStatusDto,
   sendRpc,
 } from '@app/common';
@@ -84,7 +88,13 @@ export class DriverAppController {
   @Get('rides/nearby')
   @UseGuards(JwtAuthGuard)
   @ApiBearerAuth()
-  getNearbyRides(@Query() query: NearbyRidesQueryDto) {
+  getNearbyRides(
+    @CurrentUser() user: AuthenticatedUser,
+    @Query() query: NearbyRidesQueryDto,
+  ) {
+    if (user.role !== UserRole.DRIVER && user.role !== UserRole.ADMIN && !user.driverId) {
+      throw new ForbiddenException('Solo conductores registrados pueden consultar solicitudes cercanas');
+    }
     return sendRpc(this.ridesClient, RIDES_PATTERNS.GET_NEARBY_RIDES, query);
   }
 
@@ -156,6 +166,78 @@ export class DriverAppController {
     return sendRpc(this.ridesClient, RIDES_PATTERNS.RATE_PASSENGER, {
       rideId,
       fromUserId: user.userId,
+      ...dto,
+    });
+  }
+
+  @Get('ratings')
+  @UseGuards(JwtAuthGuard)
+  @ApiBearerAuth()
+  getDriverRatings(
+    @CurrentUser() user: AuthenticatedUser,
+    @Query() query: DriverPaginationQueryDto,
+  ) {
+    return sendRpc(this.driversClient, DRIVERS_PATTERNS.GET_RATINGS, {
+      userId: user.userId,
+      limit: query.limit ?? 20,
+      offset: query.offset ?? 0,
+    });
+  }
+
+  @Get('wallet')
+  @UseGuards(JwtAuthGuard)
+  @ApiBearerAuth()
+  getWallet(@CurrentUser() user: AuthenticatedUser) {
+    return sendRpc(this.driversClient, DRIVERS_PATTERNS.GET_WALLET, {
+      userId: user.userId,
+    });
+  }
+
+  @Get('wallet/ledger')
+  @UseGuards(JwtAuthGuard)
+  @ApiBearerAuth()
+  getWalletLedger(
+    @CurrentUser() user: AuthenticatedUser,
+    @Query() query: DriverPaginationQueryDto,
+  ) {
+    return sendRpc(this.driversClient, DRIVERS_PATTERNS.GET_WALLET_LEDGER, {
+      userId: user.userId,
+      limit: query.limit ?? 50,
+      offset: query.offset ?? 0,
+    });
+  }
+
+  @Get('earnings')
+  @UseGuards(JwtAuthGuard)
+  @ApiBearerAuth()
+  getEarnings(@CurrentUser() user: AuthenticatedUser) {
+    return sendRpc(this.driversClient, DRIVERS_PATTERNS.GET_EARNINGS, {
+      userId: user.userId,
+    });
+  }
+
+  @Post('wallet/topup')
+  @UseGuards(JwtAuthGuard)
+  @ApiBearerAuth()
+  requestWalletTopUp(
+    @CurrentUser() user: AuthenticatedUser,
+    @Body() dto: DriverTopUpDto,
+  ) {
+    return sendRpc(this.driversClient, DRIVERS_PATTERNS.REQUEST_TOPUP, {
+      userId: user.userId,
+      ...dto,
+    });
+  }
+
+  @Patch('me/documents')
+  @UseGuards(JwtAuthGuard)
+  @ApiBearerAuth()
+  updateDocuments(
+    @CurrentUser() user: AuthenticatedUser,
+    @Body() dto: UpdateDriverDocumentsDto,
+  ) {
+    return sendRpc(this.driversClient, DRIVERS_PATTERNS.UPDATE_DOCUMENTS, {
+      userId: user.userId,
       ...dto,
     });
   }

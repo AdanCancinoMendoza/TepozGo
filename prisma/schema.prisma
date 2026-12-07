@@ -79,6 +79,8 @@ model User {
   policyAcceptedAt    DateTime     @default(now()) @map("policy_accepted_at")
   cancellationStrikes Int          @default(0) @map("cancellation_strikes")
   suspendedUntil      DateTime?    @map("suspended_until")
+  isActive            Boolean      @default(true) @map("is_active")
+  coinsBalance        Int          @default(0) @map("coins_balance")
   fcmToken            String?      @map("fcm_token")
   ratingAvg           Float        @default(0) @map("rating_avg")
   ratingCount         Int          @default(0) @map("rating_count")
@@ -153,8 +155,12 @@ model Driver {
   isOnline           Boolean                                @default(false) @map("is_online")
   isAvailable        Boolean                                @default(true) @map("is_available")
   verificationStatus String                                 @default("PENDING") @map("verification_status") @db.VarChar(20)
+  verificationNotes  String?                                @map("verification_notes")
   isVerified         Boolean                                @default(false) @map("is_verified")
-  verifiedAt        DateTime?                              @map("verified_at")
+  verifiedAt         DateTime?                              @map("verified_at")
+  walletBalanceMxn   Decimal                                @default(0) @map("wallet_balance_mxn") @db.Decimal(10, 2)
+  billingStatus      String                                 @default("ACTIVE") @map("billing_status") @db.VarChar(20)
+  creditLimitMxn     Decimal                                @default(10) @map("credit_limit_mxn") @db.Decimal(10, 2)
   currentLat        Float?                                 @map("current_lat")
   currentLng        Float?                                 @map("current_lng")
   currentBearing    Float?                                 @map("current_bearing")
@@ -163,12 +169,48 @@ model Driver {
   createdAt         DateTime                               @default(now()) @map("created_at")
   updatedAt         DateTime                               @updatedAt @map("updated_at")
 
-  user   User        @relation(fields: [userId], references: [id], onDelete: Cascade)
-  rides  Ride[]      @relation("DriverRides")
-  offers RideOffer[]
+  user         User                 @relation(fields: [userId], references: [id], onDelete: Cascade)
+  rides        Ride[]               @relation("DriverRides")
+  offers       RideOffer[]
+  payments     DriverPayment[]
+  walletLedger DriverWalletLedger[]
 
   @@index([status])
   @@map("drivers")
+}
+
+model DriverPayment {
+  id            String    @id @default(uuid()) @db.Uuid
+  driverId      String    @map("driver_id") @db.Uuid
+  amountMxn     Decimal   @map("amount_mxn") @db.Decimal(10, 2)
+  coinsCredited Int       @map("coins_credited")
+  method        String    @default("SPEI") @db.VarChar(30)
+  status        String    @default("PENDING") @db.VarChar(20)
+  reference     String?   @db.VarChar(120)
+  notes         String?
+  createdAt     DateTime  @default(now()) @map("created_at")
+  reviewedAt    DateTime? @map("reviewed_at")
+
+  driver Driver @relation(fields: [driverId], references: [id], onDelete: Cascade)
+
+  @@index([driverId, createdAt(sort: Desc)])
+  @@map("driver_payments")
+}
+
+model DriverWalletLedger {
+  id              String   @id @default(uuid()) @db.Uuid
+  driverId        String   @map("driver_id") @db.Uuid
+  type            String   @db.VarChar(30)
+  amountMxn       Decimal  @map("amount_mxn") @db.Decimal(10, 2)
+  coinsDelta      Int      @map("coins_delta")
+  balanceAfterMxn Decimal  @map("balance_after_mxn") @db.Decimal(10, 2)
+  description     String
+  createdAt       DateTime @default(now()) @map("created_at")
+
+  driver Driver @relation(fields: [driverId], references: [id], onDelete: Cascade)
+
+  @@index([driverId, createdAt(sort: Desc)])
+  @@map("driver_wallet_ledger")
 }
 
 model Ride {

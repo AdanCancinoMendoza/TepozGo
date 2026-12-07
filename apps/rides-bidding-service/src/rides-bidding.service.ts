@@ -195,21 +195,60 @@ export class RidesBiddingService {
     const driver = payload.driverId
       ? await this.prisma.driver.findUnique({
           where: { id: payload.driverId },
-          include: { user: { select: { name: true, phone: true } } },
+          include: { user: { select: { name: true, phone: true, isActive: true, suspendedUntil: true } } },
         })
       : await this.prisma.driver.findUnique({
           where: { userId: payload.userId },
-          include: { user: { select: { name: true, phone: true } } },
+          include: { user: { select: { name: true, phone: true, isActive: true, suspendedUntil: true } } },
         });
 
     if (!driver) {
       throwRpcHttpError(HttpStatus.FORBIDDEN, 'Solo taxistas registrados pueden enviar ofertas');
     }
 
+    if (
+      !driver.user.isActive ||
+      (driver.user.suspendedUntil && driver.user.suspendedUntil > new Date()) ||
+      driver.status === DriverStatus.SUSPENDED ||
+      driver.verificationStatus.toUpperCase() === 'SUSPENDED'
+    ) {
+      throwRpcHttpError(HttpStatus.FORBIDDEN, 'Tu cuenta de conductor está suspendida o desactivada');
+    }
+
+    if (!driver.isVerified || driver.verificationStatus.toUpperCase() !== 'APPROVED') {
+      throwRpcHttpError(
+        HttpStatus.FORBIDDEN,
+        'Tu cuenta de conductor aún no está aprobada para enviar ofertas',
+      );
+    }
+
+    if (driver.billingStatus.toUpperCase() === 'FROZEN') {
+      throwRpcHttpError(
+        HttpStatus.PAYMENT_REQUIRED,
+        'Tu monedero está congelado (FROZEN). Recarga saldo para enviar ofertas',
+      );
+    }
+
     if (!driver.isAvailable && driver.status !== DriverStatus.AVAILABLE) {
       throwRpcHttpError(
         HttpStatus.BAD_REQUEST,
         'Debes estar en línea y disponible para enviar cotizaciones',
+      );
+    }
+
+    const existingPendingOffer = await this.prisma.rideOffer.findFirst({
+      where: {
+        rideId: payload.rideId,
+        driverId: driver.id,
+        status: OfferStatus.PENDING,
+        expiresAt: { gt: new Date() },
+      },
+      select: { id: true },
+    });
+    if (existingPendingOffer) {
+      throwRpcHttpError(
+        HttpStatus.CONFLICT,
+        'Ya tienes una oferta pendiente activa para esta solicitud',
       );
     }
 
@@ -261,7 +300,9 @@ export class RidesBiddingService {
       ratingAvg: driver.ratingAvg,
       completedTrips: driver.completedTrips,
       driverPhotoUrl: driver.driverPhotoUrl,
-      phone: driver.user.phone,
+      phone: driver.user.phone
+        ? `${driver.user.phone.slice(0, 4)}****${driver.user.phone.slice(-2)}`
+        : null,
       offeredPriceMxn: Number(offer.offeredPriceMxn),
       etaMinutes: offer.etaMinutes,
       note: offer.note,
@@ -524,7 +565,7 @@ export class RidesBiddingService {
       }
     }
 
-    const updated = await this.prisma.$transaction(async (tx) => {
+    const { nextRide: updated, completionFeeInfo } = await this.prisma.$transaction(async (tx) => {
       const nextRide = await tx.ride.update({
         where: { id: ride.id },
         data: {
@@ -535,13 +576,51 @@ export class RidesBiddingService {
         },
       });
 
+      let feeInfo: {
+        cashCollectedMxn: number;
+        platformFeeMxn: number;
+        remainingWalletBalanceMxn: number;
+        billingStatus: string;
+      } | null = null;
+
       if (payload.status === RideStatus.COMPLETED) {
+        const feePerRideMxn = 1.0;
+        const currentBalance = Number(driver.walletBalanceMxn ?? 0);
+        const creditLimit = Number(driver.creditLimitMxn ?? 10);
+        const nextBalance = Number((currentBalance - feePerRideMxn).toFixed(2));
+        const nextBillingStatus =
+          nextBalance <= -creditLimit
+            ? 'FROZEN'
+            : nextBalance <= 5
+              ? 'LOW_BALANCE'
+              : 'ACTIVE';
+        const willBeOnline = driver.isOnline && nextBillingStatus !== 'FROZEN';
+
         await tx.driver.update({
           where: { id: driver.id },
           data: {
-            status: driver.isOnline ? DriverStatus.AVAILABLE : DriverStatus.OFFLINE,
-            isAvailable: true,
+            status: willBeOnline ? DriverStatus.AVAILABLE : DriverStatus.OFFLINE,
+            isOnline: willBeOnline,
+            isAvailable: willBeOnline,
             completedTrips: { increment: 1 },
+            walletBalanceMxn: nextBalance,
+            billingStatus: nextBillingStatus,
+          },
+        });
+
+        await tx.user.update({
+          where: { id: driver.userId },
+          data: { coinsBalance: Math.max(0, Math.floor(nextBalance)) },
+        });
+
+        await tx.driverWalletLedger.create({
+          data: {
+            driverId: driver.id,
+            type: 'RIDE_FEE',
+            amountMxn: -feePerRideMxn,
+            coinsDelta: -1,
+            balanceAfterMxn: nextBalance,
+            description: `Cuota de servicio viaje #${ride.id.slice(0, 8)} ($1.00 MXN / 1 moneda)`,
           },
         });
 
@@ -549,17 +628,36 @@ export class RidesBiddingService {
           where: { rideId: ride.id, revokedAt: null },
           data: { revokedAt: new Date() },
         });
+
+        const cashCollectedMxn = Math.round(
+          Number(nextRide.agreedFareMxn ?? nextRide.suggestedFareMxn ?? 0),
+        );
+        feeInfo = {
+          cashCollectedMxn,
+          platformFeeMxn: feePerRideMxn,
+          remainingWalletBalanceMxn: nextBalance,
+          billingStatus: nextBillingStatus,
+        };
       }
 
-      return nextRide;
+      return { nextRide, completionFeeInfo: feeInfo };
     });
 
-    if (payload.status === RideStatus.COMPLETED && driver.isOnline) {
-      await this.redis.publishRealtime(REALTIME_CHANNEL, {
-        action: 'join_room',
-        targetRoom: SOCKET_ROOMS.driver(driver.id),
-        room: SOCKET_ROOMS.driversOnline(),
-      });
+    if (payload.status === RideStatus.COMPLETED) {
+      if (driver.isOnline && completionFeeInfo?.billingStatus !== 'FROZEN') {
+        await this.redis.publishRealtime(REALTIME_CHANNEL, {
+          action: 'join_room',
+          targetRoom: SOCKET_ROOMS.driver(driver.id),
+          room: SOCKET_ROOMS.driversOnline(),
+        });
+      } else if (completionFeeInfo?.billingStatus === 'FROZEN') {
+        await this.redis.removeDriverLocation(driver.id);
+        await this.redis.publishRealtime(REALTIME_CHANNEL, {
+          action: 'leave_room',
+          targetRoom: SOCKET_ROOMS.driver(driver.id),
+          room: SOCKET_ROOMS.driversOnline(),
+        });
+      }
     }
 
     await this.broadcastRideStatus(updated);
@@ -572,7 +670,16 @@ export class RidesBiddingService {
       });
     }
 
-    return this.formatRideResponse(updated);
+    const baseResponse = this.formatRideResponse(updated);
+    if (completionFeeInfo) {
+      return {
+        ...baseResponse,
+        rideId: updated.id,
+        ...completionFeeInfo,
+      };
+    }
+
+    return baseResponse;
   }
 
   async cancelRide(payload: {
@@ -733,7 +840,7 @@ export class RidesBiddingService {
       throwRpcHttpError(HttpStatus.FORBIDDEN, 'No participaste en este viaje');
     }
 
-    return this.prisma.$transaction(async (tx) => {
+    const txResult = await this.prisma.$transaction(async (tx) => {
       const rating = await tx.rideRating.upsert({
         where: { rideId_fromUserId: { rideId, fromUserId } },
         update: {
@@ -791,11 +898,37 @@ export class RidesBiddingService {
         });
       }
 
+      const passengerUser = isPassenger
+        ? await tx.user.findUnique({ where: { id: fromUserId }, select: { name: true } })
+        : null;
+
       return {
         rating,
+        passengerName: passengerUser?.name ?? null,
         summary: { ratingAvg, ratingCount, fiveStarPercent, compliments },
       };
     });
+
+    if (isPassenger && ride.driverId) {
+      await this.redis.publishRealtime(REALTIME_CHANNEL, {
+        room: SOCKET_ROOMS.driver(ride.driverId),
+        event: SOCKET_EVENTS.DRIVER_RATING_UPDATED,
+        data: {
+          rideId,
+          newRating: dto.stars,
+          averageRating: txResult.summary.ratingAvg,
+          ratingCount: txResult.summary.ratingCount,
+          comment: dto.comment ?? null,
+          tags: dto.tags ?? [],
+          passengerName: txResult.passengerName,
+        },
+      });
+    }
+
+    return {
+      rating: txResult.rating,
+      summary: txResult.summary,
+    };
   }
 
   async getActiveRide(userId: string, driverId?: string | null) {

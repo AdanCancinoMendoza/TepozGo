@@ -32,6 +32,12 @@ export const DRIVERS_PATTERNS = {
   VERIFY_DRIVER: 'drivers.verify',
   GET_PUBLIC_PROFILE: 'drivers.get_public_profile',
   GET_UPLOAD_URL: 'drivers.get_upload_url',
+  GET_WALLET: 'drivers.get_wallet',
+  GET_WALLET_LEDGER: 'drivers.get_wallet_ledger',
+  GET_EARNINGS: 'drivers.get_earnings',
+  REQUEST_TOPUP: 'drivers.request_topup',
+  GET_RATINGS: 'drivers.get_ratings',
+  UPDATE_DOCUMENTS: 'drivers.update_documents',
 } as const;
 
 export const GEO_PATTERNS = {
@@ -111,6 +117,7 @@ export const SOCKET_EVENTS = {
   GEO_NEARBY_DRIVERS: 'geo:nearby_drivers',
   GEO_DRIVER_UNAVAILABLE: 'geo:driver_unavailable',
   CHAT_MESSAGE: 'chat:message',
+  DRIVER_RATING_UPDATED: 'driver:rating_updated',
 } as const;
 
 export const SOCKET_ROOMS = {

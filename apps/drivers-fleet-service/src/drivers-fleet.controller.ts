@@ -3,9 +3,12 @@ import { MessagePattern, Payload } from '@nestjs/microservices';
 import { DriverStatus, UserRole } from '@prisma/client';
 import {
   DRIVERS_PATTERNS,
+  DriverPaginationQueryDto,
+  DriverTopUpDto,
   DriverUploadUrlDto,
   RegisterDriverAccountDto,
   RegisterDriverDto,
+  UpdateDriverDocumentsDto,
   UpdateDriverOnlineStatusDto,
 } from '@app/common';
 import { DriversFleetService } from './drivers-fleet.service';
@@ -57,5 +60,37 @@ export class DriversFleetController {
   getUploadUrl(@Payload() data: { userId: string } & DriverUploadUrlDto) {
     const { userId, ...dto } = data;
     return this.service.getUploadUrl(userId, dto);
+  }
+
+  @MessagePattern(DRIVERS_PATTERNS.GET_WALLET)
+  getWallet(@Payload() data: { userId: string }) {
+    return this.service.getWalletSummary(data.userId);
+  }
+
+  @MessagePattern(DRIVERS_PATTERNS.GET_WALLET_LEDGER)
+  getWalletLedger(@Payload() data: { userId: string } & DriverPaginationQueryDto) {
+    return this.service.getWalletLedger(data.userId, data.limit ?? 50, data.offset ?? 0);
+  }
+
+  @MessagePattern(DRIVERS_PATTERNS.GET_EARNINGS)
+  getEarnings(@Payload() data: { userId: string }) {
+    return this.service.getEarningsSummary(data.userId);
+  }
+
+  @MessagePattern(DRIVERS_PATTERNS.REQUEST_TOPUP)
+  requestTopUp(@Payload() data: { userId: string } & DriverTopUpDto) {
+    const { userId, ...dto } = data;
+    return this.service.requestWalletTopUp(userId, dto);
+  }
+
+  @MessagePattern(DRIVERS_PATTERNS.GET_RATINGS)
+  getRatings(@Payload() data: { userId: string } & DriverPaginationQueryDto) {
+    return this.service.getDriverRatings(data.userId, data.limit ?? 20, data.offset ?? 0);
+  }
+
+  @MessagePattern(DRIVERS_PATTERNS.UPDATE_DOCUMENTS)
+  updateDocuments(@Payload() data: { userId: string } & UpdateDriverDocumentsDto) {
+    const { userId, ...dto } = data;
+    return this.service.updateDriverDocuments(userId, dto);
   }
 }

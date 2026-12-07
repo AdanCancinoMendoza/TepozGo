@@ -6,7 +6,13 @@ export function buildPinoLoggerConfig(serviceName: string): Params {
     pinoHttp: {
       name: serviceName,
       level: isDev ? 'debug' : 'info',
-      redact: ['req.headers.authorization', 'req.body.password', 'req.body.idToken'],
+      redact: [
+        'req.headers.authorization',
+        'req.body.password',
+        'req.body.idToken',
+        'req.body.refreshToken',
+        'req.body.code',
+      ],
       transport: isDev
         ? {
             target: 'pino-pretty',
