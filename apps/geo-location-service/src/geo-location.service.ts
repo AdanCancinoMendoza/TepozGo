@@ -30,6 +30,19 @@ const DEFAULT_TEPOZTLAN_PLACES = [
 ];
 
 const FRESH_LOCATION_WINDOW_MS = 2 * 60 * 1000;
+const DB_SYNC_INTERVAL_SEC = 25;
+const ACTIVE_RIDE_CACHE_TTL_SEC = 12;
+
+type CachedActiveRide = {
+  id: string;
+  passengerId: string;
+  driverId: string | null;
+  status: RideStatus;
+  pickupLat: number;
+  pickupLng: number;
+  destLat: number | null;
+  destLng: number | null;
+};
 
 @Injectable()
 export class GeoLocationService {
@@ -50,11 +63,20 @@ export class GeoLocationService {
   }) {
     let driverId = payload.driverId ?? null;
     if (!driverId && payload.userId) {
-      const driver = await this.prisma.driver.findUnique({
-        where: { userId: payload.userId },
-        select: { id: true },
-      });
-      driverId = driver?.id ?? null;
+      const userDriverKey = `user:driver_id:${payload.userId}`;
+      const cachedDriverId = await this.redis.client.get(userDriverKey).catch(() => null);
+      if (cachedDriverId) {
+        driverId = cachedDriverId;
+      } else {
+        const driver = await this.prisma.driver.findUnique({
+          where: { userId: payload.userId },
+          select: { id: true },
+        });
+        driverId = driver?.id ?? null;
+        if (driverId) {
+          void this.redis.client.set(userDriverKey, driverId, 'EX', 600).catch(() => undefined);
+        }
+      }
     }
 
     if (!driverId) {
@@ -78,9 +100,9 @@ export class GeoLocationService {
       150,
     );
 
-    // Sincronizar posición y last_location_at en Postgres (máx. cada 5 s para mantener freshness <2 min sin saturar DB)
+    // Sincronizar posición y last_location_at en Postgres (máx. cada 25 s para mantener freshness <2 min sin saturar DB)
     const dbSyncKey = `driver:db_sync:${driverId}`;
-    const shouldSyncDb = await this.redis.client.set(dbSyncKey, '1', 'EX', 5, 'NX');
+    const shouldSyncDb = await this.redis.client.set(dbSyncKey, '1', 'EX', DB_SYNC_INTERVAL_SEC, 'NX');
     if (shouldSyncDb === 'OK') {
       void this.prisma.driver
         .update({
@@ -95,38 +117,64 @@ export class GeoLocationService {
         .catch(() => undefined);
     }
 
-    const activeRide = payload.rideId
-      ? await this.prisma.ride.findUnique({
-          where: { id: payload.rideId },
-          select: {
-            id: true,
-            passengerId: true,
-            driverId: true,
-            status: true,
-            pickupLat: true,
-            pickupLng: true,
-            destLat: true,
-            destLng: true,
-          },
-        })
-      : await this.prisma.ride.findFirst({
-          where: {
-            driverId,
-            status: {
-              in: [RideStatus.APPROACHING_PICKUP, RideStatus.ARRIVED_AT_PICKUP, RideStatus.IN_TRIP],
+    const activeRideKey = payload.rideId
+      ? `driver:active_ride:${driverId}:${payload.rideId}`
+      : `driver:active_ride:${driverId}`;
+
+    let activeRide: CachedActiveRide | null = null;
+    const cachedRideRaw = await this.redis.client.get(activeRideKey).catch(() => null);
+
+    if (cachedRideRaw === 'NONE') {
+      activeRide = null;
+    } else if (cachedRideRaw) {
+      try {
+        activeRide = JSON.parse(cachedRideRaw) as CachedActiveRide;
+      } catch {
+        activeRide = null;
+      }
+    } else {
+      activeRide = payload.rideId
+        ? await this.prisma.ride.findUnique({
+            where: { id: payload.rideId },
+            select: {
+              id: true,
+              passengerId: true,
+              driverId: true,
+              status: true,
+              pickupLat: true,
+              pickupLng: true,
+              destLat: true,
+              destLng: true,
             },
-          },
-          select: {
-            id: true,
-            passengerId: true,
-            driverId: true,
-            status: true,
-            pickupLat: true,
-            pickupLng: true,
-            destLat: true,
-            destLng: true,
-          },
-        });
+          })
+        : await this.prisma.ride.findFirst({
+            where: {
+              driverId,
+              status: {
+                in: [RideStatus.APPROACHING_PICKUP, RideStatus.ARRIVED_AT_PICKUP, RideStatus.IN_TRIP],
+              },
+            },
+            select: {
+              id: true,
+              passengerId: true,
+              driverId: true,
+              status: true,
+              pickupLat: true,
+              pickupLng: true,
+              destLat: true,
+              destLng: true,
+            },
+          });
+
+      void this.redis.client
+        .set(
+          activeRideKey,
+          activeRide ? JSON.stringify(activeRide) : 'NONE',
+          'EX',
+          ACTIVE_RIDE_CACHE_TTL_SEC,
+        )
+        .catch(() => undefined);
+    }
 
     if (
       activeRide &&

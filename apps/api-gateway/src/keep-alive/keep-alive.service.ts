@@ -5,18 +5,24 @@ import { ConfigService } from '@nestjs/config';
 export class KeepAliveService implements OnModuleInit, OnModuleDestroy {
   private readonly logger = new Logger(KeepAliveService.name);
   private timer: NodeJS.Timeout | null = null;
+  private bootTimer: NodeJS.Timeout | null = null;
 
   constructor(private readonly config: ConfigService) {}
 
   onModuleInit(): void {
-    const enabled = this.config.get<string>('KEEP_ALIVE_ENABLED', 'false') === 'true';
+    const rawEnabled = this.config.get<string>('KEEP_ALIVE_ENABLED');
+    const renderUrl = this.config.get<string>('RENDER_EXTERNAL_URL');
+    const customUrl = this.config.get<string>('KEEP_ALIVE_URL');
+    const rawUrl = customUrl || renderUrl;
+
+    // Activo automáticamente en Render (si existe RENDER_EXTERNAL_URL), salvo que KEEP_ALIVE_ENABLED='false'
+    const enabled =
+      rawEnabled === 'true' ||
+      (rawEnabled !== 'false' && Boolean(renderUrl));
+
     if (!enabled) {
       return;
     }
-
-    const rawUrl =
-      this.config.get<string>('KEEP_ALIVE_URL') ||
-      this.config.get<string>('RENDER_EXTERNAL_URL');
 
     if (!rawUrl) {
       this.logger.warn(
@@ -27,15 +33,19 @@ export class KeepAliveService implements OnModuleInit, OnModuleDestroy {
 
     const baseUrl = rawUrl.replace(/\/+$/, '');
     const targetUrl = `${baseUrl}/health/ping`;
-    const intervalMin = Math.max(
-      1,
-      Number(this.config.get<string>('KEEP_ALIVE_INTERVAL_MINUTES', '10')),
-    );
+    // Máximo 13 min (default 10 min) para evitar el sleep de 15 min de Render Free
+    const configuredMin = Number(this.config.get<string>('KEEP_ALIVE_INTERVAL_MINUTES', '10'));
+    const intervalMin = Math.min(13, Math.max(1, Number.isFinite(configuredMin) ? configuredMin : 10));
     const intervalMs = intervalMin * 60 * 1000;
 
     this.logger.log(
       `Keep-Alive activo: ping automático cada ${intervalMin} min hacia ${targetUrl}`,
     );
+
+    this.bootTimer = setTimeout(() => {
+      void this.sendPing(targetUrl);
+    }, 60 * 1000);
+    this.bootTimer.unref();
 
     this.timer = setInterval(() => {
       void this.sendPing(targetUrl);
@@ -45,6 +55,10 @@ export class KeepAliveService implements OnModuleInit, OnModuleDestroy {
   }
 
   onModuleDestroy(): void {
+    if (this.bootTimer) {
+      clearTimeout(this.bootTimer);
+      this.bootTimer = null;
+    }
     if (this.timer) {
       clearInterval(this.timer);
       this.timer = null;
