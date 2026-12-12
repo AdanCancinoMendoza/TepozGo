@@ -30,6 +30,7 @@ import {
   StartRideDto,
   UpdateDriverDocumentsDto,
   UpdateDriverOnlineStatusDto,
+  UpdateDriverPhotosDto,
   sendRpc,
 } from '@app/common';
 import { JwtAuthGuard } from '../auth/jwt-auth.guard';
@@ -237,6 +238,19 @@ export class DriverAppController {
     @Body() dto: UpdateDriverDocumentsDto,
   ) {
     return sendRpc(this.driversClient, DRIVERS_PATTERNS.UPDATE_DOCUMENTS, {
+      userId: user.userId,
+      ...dto,
+    });
+  }
+
+  @Patch('me/photos')
+  @UseGuards(JwtAuthGuard)
+  @ApiBearerAuth()
+  updatePhotos(
+    @CurrentUser() user: AuthenticatedUser,
+    @Body() dto: UpdateDriverPhotosDto,
+  ) {
+    return sendRpc(this.driversClient, DRIVERS_PATTERNS.UPDATE_PHOTOS, {
       userId: user.userId,
       ...dto,
     });

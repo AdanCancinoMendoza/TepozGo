@@ -38,6 +38,7 @@ export const DRIVERS_PATTERNS = {
   REQUEST_TOPUP: 'drivers.request_topup',
   GET_RATINGS: 'drivers.get_ratings',
   UPDATE_DOCUMENTS: 'drivers.update_documents',
+  UPDATE_PHOTOS: 'drivers.update_photos',
 } as const;
 
 export const GEO_PATTERNS = {

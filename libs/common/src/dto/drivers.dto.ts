@@ -244,3 +244,19 @@ export class UpdateDriverDocumentsDto {
   @IsString()
   taxiPhotoUrl?: string;
 }
+
+export class UpdateDriverPhotosDto {
+  @ApiPropertyOptional({
+    description: 'Nueva foto del operador (Data-URI JPEG compacta o URL). Reemplaza y elimina la anterior.',
+  })
+  @IsOptional()
+  @IsString()
+  driverPhotoUrl?: string;
+
+  @ApiPropertyOptional({
+    description: 'Nueva foto de la unidad/taxi (Data-URI JPEG compacta o URL). Reemplaza y elimina la anterior.',
+  })
+  @IsOptional()
+  @IsString()
+  taxiPhotoUrl?: string;
+}

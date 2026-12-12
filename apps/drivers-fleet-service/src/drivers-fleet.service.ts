@@ -15,6 +15,7 @@ import {
   SOCKET_ROOMS,
   UpdateDriverDocumentsDto,
   UpdateDriverOnlineStatusDto,
+  UpdateDriverPhotosDto,
   throwRpcHttpError,
 } from '@app/common';
 import { PrismaService, SupabaseStorageService } from '@app/database';
@@ -744,11 +745,123 @@ export class DriversFleetService {
     };
   }
 
+  private async resolveStoredPhotoUrl(
+    bucket: 'driver-avatars' | 'taxi-photos',
+    userId: string,
+    incomingUrl: string,
+  ): Promise<string> {
+    const trimmed = incomingUrl.trim();
+    if (!trimmed) {
+      throwRpcHttpError(HttpStatus.BAD_REQUEST, 'La fotografía proporcionada no es válida');
+    }
+
+    const dataUriMatch = trimmed.match(/^data:image\/(jpeg|jpg|png|webp);base64,([A-Za-z0-9+/=\s]+)$/i);
+    if (dataUriMatch && this.storage.isConfigured()) {
+      const rawSubtype = dataUriMatch[1].toLowerCase();
+      const ext = rawSubtype === 'png' ? 'png' : rawSubtype === 'webp' ? 'webp' : 'jpg';
+      const contentType = `image/${rawSubtype === 'jpg' ? 'jpeg' : rawSubtype}`;
+      const buffer = Buffer.from(dataUriMatch[2].replace(/\s+/g, ''), 'base64');
+      const prefix = bucket === 'driver-avatars' ? 'avatar' : 'taxi';
+      const objectPath = `${userId}/${prefix}-${Date.now()}.${ext}`;
+      try {
+        return await this.storage.uploadBuffer(bucket, objectPath, buffer, contentType, true);
+      } catch {
+        // Si el bucket aún no existe o Storage falla, conservar la Data-URI compacta en BD
+        return trimmed;
+      }
+    }
+
+    return trimmed;
+  }
+
+  private async cleanupReplacedPhoto(
+    previousUrl: string | null | undefined,
+    newUrl: string | null | undefined,
+  ): Promise<void> {
+    if (!previousUrl || previousUrl === newUrl) {
+      return;
+    }
+    await this.storage.deleteByUrl(previousUrl).catch(() => false);
+  }
+
+  /**
+   * Actualiza la foto del operador y/o la foto de la unidad SIN perder verificación
+   * ni desconectar al taxista, reemplazando y eliminando la fotografía anterior.
+   */
+  async updateDriverPhotos(userId: string, dto: UpdateDriverPhotosDto) {
+    const hasDriverPhoto = Boolean(dto.driverPhotoUrl?.trim());
+    const hasTaxiPhoto = Boolean(dto.taxiPhotoUrl?.trim());
+    if (!hasDriverPhoto && !hasTaxiPhoto) {
+      throwRpcHttpError(
+        HttpStatus.BAD_REQUEST,
+        'Debes enviar al menos una fotografía nueva (driverPhotoUrl o taxiPhotoUrl)',
+      );
+    }
+
+    const driver = await this.prisma.driver.findUnique({
+      where: { userId },
+      include: { user: { select: { id: true, avatarUrl: true } } },
+    });
+    if (!driver) {
+      throwRpcHttpError(HttpStatus.NOT_FOUND, 'Perfil de conductor no encontrado');
+    }
+
+    const previousDriverPhoto = driver.driverPhotoUrl;
+    const previousUserAvatar = driver.user?.avatarUrl;
+    const previousTaxiPhoto = driver.taxiPhotoUrl;
+
+    const nextDriverPhoto = hasDriverPhoto
+      ? await this.resolveStoredPhotoUrl('driver-avatars', userId, dto.driverPhotoUrl!)
+      : undefined;
+    const nextTaxiPhoto = hasTaxiPhoto
+      ? await this.resolveStoredPhotoUrl('taxi-photos', userId, dto.taxiPhotoUrl!)
+      : undefined;
+
+    await this.prisma.$transaction(async (tx) => {
+      await tx.driver.update({
+        where: { id: driver.id },
+        data: {
+          ...(nextDriverPhoto ? { driverPhotoUrl: nextDriverPhoto } : {}),
+          ...(nextTaxiPhoto ? { taxiPhotoUrl: nextTaxiPhoto } : {}),
+        },
+      });
+      if (nextDriverPhoto) {
+        await tx.user.update({
+          where: { id: userId },
+          data: { avatarUrl: nextDriverPhoto },
+        });
+      }
+    });
+
+    // Eliminar de Supabase Storage las fotografías anteriores para no acumular memoria/almacenamiento
+    if (nextDriverPhoto) {
+      await this.cleanupReplacedPhoto(previousDriverPhoto, nextDriverPhoto);
+      if (previousUserAvatar && previousUserAvatar !== previousDriverPhoto) {
+        await this.cleanupReplacedPhoto(previousUserAvatar, nextDriverPhoto);
+      }
+    }
+    if (nextTaxiPhoto) {
+      await this.cleanupReplacedPhoto(previousTaxiPhoto, nextTaxiPhoto);
+    }
+
+    return this.getMyDriverProfile(userId);
+  }
+
   async updateDriverDocuments(userId: string, dto: UpdateDriverDocumentsDto) {
     const driver = await this.prisma.driver.findUnique({ where: { userId } });
     if (!driver) {
       throwRpcHttpError(HttpStatus.NOT_FOUND, 'Perfil de conductor no encontrado');
     }
+
+    const previousDriverPhoto = driver.driverPhotoUrl;
+    const previousTaxiPhoto = driver.taxiPhotoUrl;
+
+    const nextDriverPhoto = dto.driverPhotoUrl?.trim()
+      ? await this.resolveStoredPhotoUrl('driver-avatars', userId, dto.driverPhotoUrl)
+      : undefined;
+    const nextTaxiPhoto = dto.taxiPhotoUrl?.trim()
+      ? await this.resolveStoredPhotoUrl('taxi-photos', userId, dto.taxiPhotoUrl)
+      : undefined;
 
     const updated = await this.prisma.driver.update({
       where: { id: driver.id },
@@ -762,8 +875,8 @@ export class DriversFleetService {
         ...(dto.licenseNumber?.trim()
           ? { licenseNumber: dto.licenseNumber.trim().toUpperCase() }
           : {}),
-        ...(dto.driverPhotoUrl ? { driverPhotoUrl: dto.driverPhotoUrl } : {}),
-        ...(dto.taxiPhotoUrl ? { taxiPhotoUrl: dto.taxiPhotoUrl } : {}),
+        ...(nextDriverPhoto ? { driverPhotoUrl: nextDriverPhoto } : {}),
+        ...(nextTaxiPhoto ? { taxiPhotoUrl: nextTaxiPhoto } : {}),
         verificationStatus: 'PENDING',
         verificationNotes: null,
         isVerified: false,
@@ -771,6 +884,13 @@ export class DriversFleetService {
         status: DriverStatus.OFFLINE,
       },
     });
+
+    if (nextDriverPhoto) {
+      await this.cleanupReplacedPhoto(previousDriverPhoto, nextDriverPhoto);
+    }
+    if (nextTaxiPhoto) {
+      await this.cleanupReplacedPhoto(previousTaxiPhoto, nextTaxiPhoto);
+    }
 
     return this.getMyDriverProfile(updated.userId);
   }

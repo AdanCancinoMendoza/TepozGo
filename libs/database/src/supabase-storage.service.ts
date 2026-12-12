@@ -40,6 +40,10 @@ export class SupabaseStorageService {
     return this.client;
   }
 
+  isConfigured(): boolean {
+    return this.client !== null;
+  }
+
   async createSignedUploadUrl(bucket: StorageBucketKey, objectPath: string) {
     if (!this.client) {
       throw new Error('Supabase Storage no está configurado.');
@@ -52,6 +56,65 @@ export class SupabaseStorageService {
       throw new Error(`Error generando signed upload URL en ${bucket}: ${error.message}`);
     }
     return data;
+  }
+
+  async uploadBuffer(
+    bucket: Exclude<StorageBucketKey, 'driver-documents'>,
+    objectPath: string,
+    buffer: Buffer,
+    contentType = 'image/jpeg',
+    upsert = true,
+  ): Promise<string> {
+    if (!this.client) {
+      throw new Error('Supabase Storage no está configurado.');
+    }
+    const { error } = await this.client.storage.from(bucket).upload(objectPath, buffer, {
+      contentType,
+      upsert,
+      cacheControl: '3600',
+    });
+    if (error) {
+      throw new Error(`Error subiendo archivo a ${bucket}/${objectPath}: ${error.message}`);
+    }
+    return this.getPublicUrl(bucket, objectPath);
+  }
+
+  async deleteObject(bucket: StorageBucketKey, objectPath: string): Promise<boolean> {
+    if (!this.client || !objectPath) {
+      return false;
+    }
+    const { error } = await this.client.storage.from(bucket).remove([objectPath]);
+    if (error) {
+      this.logger.warn(`No se pudo eliminar ${bucket}/${objectPath} de Supabase Storage: ${error.message}`);
+      return false;
+    }
+    this.logger.log(`Archivo anterior eliminado de Supabase Storage: ${bucket}/${objectPath}`);
+    return true;
+  }
+
+  /**
+   * Extrae bucket y ruta de una URL de Supabase Storage (pública o firmada)
+   * y elimina el objeto anterior para evitar acumulación de archivos huérfanos.
+   */
+  async deleteByUrl(url: string | null | undefined): Promise<boolean> {
+    if (!this.client || !url || !url.startsWith('http')) {
+      return false;
+    }
+    const match = url.match(/\/storage\/v1\/object\/(?:public|sign)\/([^/]+)\/([^?]+)/i);
+    if (!match) {
+      return false;
+    }
+    const bucket = match[1] as StorageBucketKey;
+    const allowedBuckets: StorageBucketKey[] = [
+      'driver-avatars',
+      'taxi-photos',
+      'driver-documents',
+    ];
+    if (!allowedBuckets.includes(bucket)) {
+      return false;
+    }
+    const objectPath = decodeURIComponent(match[2]);
+    return this.deleteObject(bucket, objectPath);
   }
 
   getPublicUrl(bucket: Exclude<StorageBucketKey, 'driver-documents'>, objectPath: string): string {
