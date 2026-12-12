@@ -82,7 +82,9 @@ export const CHAT_SAFETY_PATTERNS = {
 } as const;
 
 export const NOTIFICATION_EVENTS = {
+  RIDE_REQUESTED: 'ride.requested',
   OFFER_CREATED: 'offer.created',
+  OFFER_ACCEPTED: 'offer.accepted',
   RIDE_ARRIVED: 'ride.arrived',
   RIDE_APPROACHING_100M: 'ride.approaching_100m',
   CHAT_MESSAGE: 'chat.message',

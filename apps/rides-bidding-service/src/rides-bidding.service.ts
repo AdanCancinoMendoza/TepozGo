@@ -137,6 +137,19 @@ export class RidesBiddingService {
       });
     }
 
+    // Enviar notificación Push FCM a los taxistas disponibles (para viajes normales y Taxi Exprés)
+    const lowerDest = `${ride.destAddress ?? ''} ${ride.pickupReference ?? ''}`.toLowerCase();
+    const isExpress = lowerDest.includes('exprés') || lowerDest.includes('expres');
+    this.notificationsClient.emit(NOTIFICATION_EVENTS.RIDE_REQUESTED, {
+      rideId: ride.id,
+      passengerName: ride.passenger.name,
+      pickupAddress: ride.pickupAddress,
+      destAddress: ride.destAddress ?? '',
+      suggestedFareMxn: Number(ride.suggestedFareMxn),
+      isExpress,
+      driverIds: nearbyDriverIds,
+    });
+
     return this.formatRideResponse(ride);
   }
 
@@ -459,6 +472,15 @@ export class RidesBiddingService {
 
     // 4. Emitir ride:status_changed a ride:{rideId}
     await this.broadcastRideStatus(ride);
+
+    // 5. Notificación Push FCM al taxista elegido
+    this.notificationsClient.emit(NOTIFICATION_EVENTS.OFFER_ACCEPTED, {
+      rideId: ride.id,
+      driverId: chosenDriverId,
+      passengerName: ride.passenger.name,
+      pickupAddress: ride.pickupAddress,
+      agreedFareMxn: Number(ride.agreedFareMxn),
+    });
 
     return this.formatActiveRide(ride);
   }

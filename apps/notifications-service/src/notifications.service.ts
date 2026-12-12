@@ -69,6 +69,46 @@ export class NotificationsService implements OnModuleInit {
     }
   }
 
+  async sendPushToDriver(
+    driverId: string,
+    title: string,
+    body: string,
+    data: Record<string, string> = {},
+  ): Promise<void> {
+    const driver = await this.prisma.driver.findUnique({
+      where: { id: driverId },
+      select: { userId: true },
+    });
+    if (!driver?.userId) return;
+    await this.sendPushToUser(driver.userId, title, body, data);
+  }
+
+  async sendPushToOnlineDrivers(
+    driverIds: string[],
+    title: string,
+    body: string,
+    data: Record<string, string> = {},
+  ): Promise<void> {
+    const drivers = await this.prisma.driver.findMany({
+      where:
+        driverIds.length > 0
+          ? { id: { in: driverIds } }
+          : {
+              isOnline: true,
+              isAvailable: true,
+              isVerified: true,
+              verificationStatus: 'APPROVED',
+            },
+      select: { userId: true },
+      take: 40,
+    });
+
+    if (drivers.length === 0) return;
+    await Promise.allSettled(
+      drivers.map((d) => this.sendPushToUser(d.userId, title, body, data)),
+    );
+  }
+
   async sendOtpSms(phone: string, code: string, ttlSeconds: number): Promise<void> {
     const provider = this.config.get<string>('OTP_PROVIDER', 'mock');
     if (provider === 'mock') {

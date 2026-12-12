@@ -9,6 +9,33 @@ export class NotificationsController {
 
   constructor(private readonly service: NotificationsService) {}
 
+  @EventPattern(NOTIFICATION_EVENTS.RIDE_REQUESTED)
+  async onRideRequested(
+    @Payload()
+    data: {
+      rideId: string;
+      passengerName: string;
+      pickupAddress: string;
+      destAddress?: string;
+      suggestedFareMxn: number;
+      isExpress?: boolean;
+      driverIds?: string[];
+    },
+  ) {
+    const title = data.isExpress
+      ? '⚡ ¡Taxi Exprés solicitado!'
+      : '🚕 Nueva solicitud de viaje';
+    const body = data.isExpress
+      ? `${data.passengerName} pide Taxi Exprés en ${data.pickupAddress}. Envía tu oferta ahora.`
+      : `${data.passengerName} en ${data.pickupAddress} (sugerido $${data.suggestedFareMxn} MXN).`;
+
+    await this.service.sendPushToOnlineDrivers(data.driverIds ?? [], title, body, {
+      type: NOTIFICATION_EVENTS.RIDE_REQUESTED,
+      rideId: data.rideId,
+      isExpress: data.isExpress ? 'true' : 'false',
+    });
+  }
+
   @EventPattern(NOTIFICATION_EVENTS.OFFER_CREATED)
   async onOfferCreated(
     @Payload()
@@ -26,6 +53,25 @@ export class NotificationsController {
       `Nueva oferta de $${data.offeredPriceMxn} MXN`,
       `${data.driverName} (${data.taxiNumber}) llega en ~${data.etaMinutes} min.`,
       { type: NOTIFICATION_EVENTS.OFFER_CREATED, rideId: data.rideId },
+    );
+  }
+
+  @EventPattern(NOTIFICATION_EVENTS.OFFER_ACCEPTED)
+  async onOfferAccepted(
+    @Payload()
+    data: {
+      rideId: string;
+      driverId: string;
+      passengerName: string;
+      pickupAddress: string;
+      agreedFareMxn: number;
+    },
+  ) {
+    await this.service.sendPushToDriver(
+      data.driverId,
+      `¡Oferta aceptada! ($${data.agreedFareMxn} MXN)`,
+      `${data.passengerName} te eligió. Dirígete a ${data.pickupAddress}.`,
+      { type: NOTIFICATION_EVENTS.OFFER_ACCEPTED, rideId: data.rideId },
     );
   }
 
@@ -70,6 +116,7 @@ export class NotificationsController {
     data: {
       rideId: string;
       passengerId: string;
+      driverId?: string | null;
       cancelledBy: string;
       cancelReason: string;
     },
@@ -78,6 +125,13 @@ export class NotificationsController {
       await this.service.sendPushToUser(
         data.passengerId,
         'Viaje cancelado',
+        `Motivo: ${data.cancelReason}`,
+        { type: NOTIFICATION_EVENTS.RIDE_CANCELLED, rideId: data.rideId },
+      );
+    } else if (data.driverId) {
+      await this.service.sendPushToDriver(
+        data.driverId,
+        'Viaje cancelado por el pasajero',
         `Motivo: ${data.cancelReason}`,
         { type: NOTIFICATION_EVENTS.RIDE_CANCELLED, rideId: data.rideId },
       );
