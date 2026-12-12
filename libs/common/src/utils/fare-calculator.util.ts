@@ -92,16 +92,13 @@ export function calculateFairFare(
 
 export function validateOfferAgainstFare(
   offeredPriceMxn: number,
-  suggestedFareMxn: number,
+  _suggestedFareMxn: number,
 ): { valid: boolean; minAllowedMxn: number; maxAllowedMxn: number } {
-  const minAllowedMxn = Math.max(
-    LOCAL_MIN_FARE_MXN * 0.8,
-    Math.floor((suggestedFareMxn * MIN_DISCOUNT_MULTIPLIER) / 5) * 5,
-  );
-  const maxAllowedMxn = Math.ceil((suggestedFareMxn * ANTI_ABUSE_MAX_MULTIPLIER) / 5) * 5;
+  const minAllowedMxn = 1;
+  const maxAllowedMxn = Number.MAX_SAFE_INTEGER;
 
   return {
-    valid: offeredPriceMxn >= minAllowedMxn && offeredPriceMxn <= maxAllowedMxn,
+    valid: Number.isFinite(offeredPriceMxn) && offeredPriceMxn >= minAllowedMxn,
     minAllowedMxn,
     maxAllowedMxn,
   };

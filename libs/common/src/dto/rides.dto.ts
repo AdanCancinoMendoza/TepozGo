@@ -49,10 +49,10 @@ export class CreateRideDto {
   @IsLongitude()
   destLng?: number;
 
-  @ApiPropertyOptional({ example: 70, description: 'Si no se envía, se calcula en servidor' })
+  @ApiPropertyOptional({ example: 70, description: 'Tarifa libre propuesta por el pasajero (si no se envía, se calcula referencia)' })
   @IsOptional()
   @IsNumber()
-  @Min(30)
+  @Min(1)
   suggestedFareMxn?: number;
 
   @ApiPropertyOptional({ enum: PaymentMethod, default: PaymentMethod.CASH })
@@ -62,9 +62,9 @@ export class CreateRideDto {
 }
 
 export class CreateRideOfferDto {
-  @ApiProperty({ example: 75 })
+  @ApiProperty({ example: 75, description: 'Oferta libre del conductor en MXN (puede ser menor o mayor sin tope)' })
   @IsNumber()
-  @Min(30)
+  @Min(1)
   offeredPriceMxn!: number;
 
   @ApiProperty({ example: 4 })

@@ -18,7 +18,6 @@ import {
   calculateFairFare,
   calculateHaversineKm,
   throwRpcHttpError,
-  validateOfferAgainstFare,
 } from '@app/common';
 import { PrismaService } from '@app/database';
 import { RedisService } from '@app/redis';
@@ -274,15 +273,8 @@ export class RidesBiddingService {
       throwRpcHttpError(HttpStatus.CONFLICT, 'Esta solicitud ya no acepta ofertas');
     }
 
-    const fareCheck = validateOfferAgainstFare(
-      payload.offeredPriceMxn,
-      Number(ride.suggestedFareMxn),
-    );
-    if (!fareCheck.valid) {
-      throwRpcHttpError(
-        HttpStatus.BAD_REQUEST,
-        `Oferta fuera del rango justo permitido ($${fareCheck.minAllowedMxn} - $${fareCheck.maxAllowedMxn} MXN)`,
-      );
+    if (!Number.isFinite(payload.offeredPriceMxn) || payload.offeredPriceMxn < 1) {
+      throwRpcHttpError(HttpStatus.BAD_REQUEST, 'Ingresa una oferta válida mayor a $0 MXN');
     }
 
     const ttlSeconds = Number(this.config.get<string>('OFFER_TTL_SECONDS', '120'));
