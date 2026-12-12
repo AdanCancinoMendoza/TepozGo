@@ -260,3 +260,23 @@ export class UpdateDriverPhotosDto {
   @IsString()
   taxiPhotoUrl?: string;
 }
+
+export class UpdateDriverRatesDto {
+  @ApiProperty({ example: 35, minimum: 10, maximum: 500, description: 'Tarifa base o banderazo en MXN' })
+  @Type(() => Number)
+  @IsNumber()
+  @Min(10)
+  @Max(500)
+  baseFareMxn!: number;
+
+  @ApiProperty({ enum: ['KM', 'BLOCKS'], example: 'KM', description: 'Cobro por kilómetros (KM) o por cuadras (BLOCKS)' })
+  @IsIn(['KM', 'BLOCKS'])
+  rateUnit!: 'KM' | 'BLOCKS';
+
+  @ApiProperty({ example: 12, minimum: 1, maximum: 200, description: 'Precio por kilómetro o por cuadra en MXN' })
+  @Type(() => Number)
+  @IsNumber()
+  @Min(1)
+  @Max(200)
+  pricePerUnitMxn!: number;
+}

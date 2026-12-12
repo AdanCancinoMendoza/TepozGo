@@ -39,6 +39,7 @@ export const DRIVERS_PATTERNS = {
   GET_RATINGS: 'drivers.get_ratings',
   UPDATE_DOCUMENTS: 'drivers.update_documents',
   UPDATE_PHOTOS: 'drivers.update_photos',
+  UPDATE_RATES: 'drivers.update_rates',
 } as const;
 
 export const GEO_PATTERNS = {

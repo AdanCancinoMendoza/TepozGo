@@ -31,6 +31,7 @@ import {
   UpdateDriverDocumentsDto,
   UpdateDriverOnlineStatusDto,
   UpdateDriverPhotosDto,
+  UpdateDriverRatesDto,
   sendRpc,
 } from '@app/common';
 import { JwtAuthGuard } from '../auth/jwt-auth.guard';
@@ -55,6 +56,19 @@ export class DriverAppController {
   getMe(@CurrentUser() user: AuthenticatedUser) {
     return sendRpc(this.driversClient, DRIVERS_PATTERNS.GET_MY_DRIVER_PROFILE, {
       userId: user.userId,
+    });
+  }
+
+  @Patch('me/rates')
+  @UseGuards(JwtAuthGuard)
+  @ApiBearerAuth()
+  updateMyRates(
+    @CurrentUser() user: AuthenticatedUser,
+    @Body() dto: UpdateDriverRatesDto,
+  ) {
+    return sendRpc(this.driversClient, DRIVERS_PATTERNS.UPDATE_RATES, {
+      userId: user.userId,
+      ...dto,
     });
   }
 

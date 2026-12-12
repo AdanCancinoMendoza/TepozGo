@@ -11,6 +11,7 @@ import {
   UpdateDriverDocumentsDto,
   UpdateDriverOnlineStatusDto,
   UpdateDriverPhotosDto,
+  UpdateDriverRatesDto,
 } from '@app/common';
 import { DriversFleetService } from './drivers-fleet.service';
 
@@ -99,5 +100,11 @@ export class DriversFleetController {
   updatePhotos(@Payload() data: { userId: string } & UpdateDriverPhotosDto) {
     const { userId, ...dto } = data;
     return this.service.updateDriverPhotos(userId, dto);
+  }
+
+  @MessagePattern(DRIVERS_PATTERNS.UPDATE_RATES)
+  updateRates(@Payload() data: { userId: string } & UpdateDriverRatesDto) {
+    const { userId, ...dto } = data;
+    return this.service.updateDriverRates(userId, dto);
   }
 }

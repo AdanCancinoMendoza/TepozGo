@@ -130,6 +130,7 @@ export class RealtimeGateway
                 isVerified: true,
                 verificationStatus: true,
                 billingStatus: true,
+                walletBalanceMxn: true,
               },
             })
           : await this.prisma.driver.findUnique({
@@ -142,17 +143,20 @@ export class RealtimeGateway
                 isVerified: true,
                 verificationStatus: true,
                 billingStatus: true,
+                walletBalanceMxn: true,
               },
             });
 
         if (driver) {
           user.driverId = driver.id;
           await client.join(SOCKET_ROOMS.driver(driver.id));
+          const walletBalanceMxn = Number(driver.walletBalanceMxn ?? 0);
           const canReceiveRides =
             driver.isVerified &&
             driver.verificationStatus.toUpperCase() === 'APPROVED' &&
             driver.status !== DriverStatus.SUSPENDED &&
-            driver.billingStatus.toUpperCase() !== 'FROZEN';
+            driver.billingStatus.toUpperCase() !== 'FROZEN' &&
+            walletBalanceMxn > -5;
           if (
             canReceiveRides &&
             ((driver.isOnline && driver.isAvailable) ||

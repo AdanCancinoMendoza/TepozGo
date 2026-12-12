@@ -84,6 +84,46 @@ export class GeoLocationService {
     }
 
     const now = Date.now();
+    if (!payload.rideId) {
+      const driverBilling = await this.prisma.driver.findUnique({
+        where: { id: driverId },
+        select: { billingStatus: true, walletBalanceMxn: true, isOnline: true, status: true },
+      });
+      const walletBalanceMxn = Number(driverBilling?.walletBalanceMxn ?? 0);
+      const isFrozen =
+        driverBilling != null &&
+        (driverBilling.billingStatus.toUpperCase() === 'FROZEN' || walletBalanceMxn <= -5);
+      if (isFrozen) {
+        await this.redis.removeDriverLocation(driverId);
+        if (
+          driverBilling.isOnline ||
+          driverBilling.status !== DriverStatus.OFFLINE ||
+          driverBilling.billingStatus.toUpperCase() !== 'FROZEN'
+        ) {
+          await this.prisma.driver.update({
+            where: { id: driverId },
+            data: {
+              isOnline: false,
+              isAvailable: false,
+              status: DriverStatus.OFFLINE,
+              billingStatus: 'FROZEN',
+            },
+          });
+        }
+        await this.redis.publishRealtime(REALTIME_CHANNEL, {
+          action: 'leave_room',
+          targetRoom: SOCKET_ROOMS.driver(driverId),
+          room: SOCKET_ROOMS.driversOnline(),
+        });
+        await this.redis.publishRealtime(REALTIME_CHANNEL, {
+          room: SOCKET_ROOMS.driversOnline(),
+          event: SOCKET_EVENTS.GEO_DRIVER_UNAVAILABLE,
+          data: { driverId, status: DriverStatus.OFFLINE },
+        });
+        return { ok: false, frozen: true, updatedAt: now };
+      }
+    }
+
     const bearing = payload.bearing ?? 0;
     const speed = payload.speed ?? 0;
 
@@ -239,12 +279,15 @@ export class GeoLocationService {
     const radiusKm = query.radiusKm ?? 4;
     const freshCutoff = new Date(Date.now() - FRESH_LOCATION_WINDOW_MS);
 
-    // 1. Buscar choferes online + disponibles con ubicación reciente (< 2 min) en Postgres
+    // 1. Buscar choferes online + disponibles con ubicación reciente (< 2 min) y saldo válido (> -5) en Postgres
     const freshDrivers = await this.prisma.driver.findMany({
       where: {
         isOnline: true,
         isAvailable: true,
+        isVerified: true,
         status: DriverStatus.AVAILABLE,
+        billingStatus: { not: 'FROZEN' },
+        walletBalanceMxn: { gt: -5 },
         locationUpdatedAt: { gt: freshCutoff },
         currentLat: { not: null },
         currentLng: { not: null },

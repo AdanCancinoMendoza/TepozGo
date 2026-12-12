@@ -234,10 +234,17 @@ export class RidesBiddingService {
       );
     }
 
-    if (driver.billingStatus.toUpperCase() === 'FROZEN') {
+    const walletBalanceMxn = Number(driver.walletBalanceMxn ?? 0);
+    const rawCreditLimit = Number(driver.creditLimitMxn ?? 5);
+    const effectiveCreditLimit =
+      Number.isFinite(rawCreditLimit) && rawCreditLimit > 0 ? Math.min(rawCreditLimit, 5) : 5;
+    if (
+      driver.billingStatus.toUpperCase() === 'FROZEN' ||
+      walletBalanceMxn <= -effectiveCreditLimit
+    ) {
       throwRpcHttpError(
         HttpStatus.PAYMENT_REQUIRED,
-        'Tu monedero está congelado (FROZEN). Recarga saldo para enviar ofertas',
+        'Tu cuenta llegó al límite de -5 monedas. Recarga saldo para enviar ofertas',
       );
     }
 
@@ -600,7 +607,9 @@ export class RidesBiddingService {
       if (payload.status === RideStatus.COMPLETED) {
         const feePerRideMxn = 1.0;
         const currentBalance = Number(driver.walletBalanceMxn ?? 0);
-        const creditLimit = Number(driver.creditLimitMxn ?? 10);
+        const rawCreditLimit = Number(driver.creditLimitMxn ?? 5);
+        const creditLimit =
+          Number.isFinite(rawCreditLimit) && rawCreditLimit > 0 ? Math.min(rawCreditLimit, 5) : 5;
         const nextBalance = Number((currentBalance - feePerRideMxn).toFixed(2));
         const nextBillingStatus =
           nextBalance <= -creditLimit
@@ -670,6 +679,11 @@ export class RidesBiddingService {
           action: 'leave_room',
           targetRoom: SOCKET_ROOMS.driver(driver.id),
           room: SOCKET_ROOMS.driversOnline(),
+        });
+        await this.redis.publishRealtime(REALTIME_CHANNEL, {
+          room: SOCKET_ROOMS.driversOnline(),
+          event: SOCKET_EVENTS.GEO_DRIVER_UNAVAILABLE,
+          data: { driverId: driver.id, status: DriverStatus.OFFLINE },
         });
       }
     }
@@ -1041,7 +1055,10 @@ export class RidesBiddingService {
       where: {
         isOnline: true,
         isAvailable: true,
+        isVerified: true,
         status: DriverStatus.AVAILABLE,
+        billingStatus: { not: 'FROZEN' },
+        walletBalanceMxn: { gt: -5 },
         locationUpdatedAt: { gt: freshCutoff },
         currentLat: { not: null },
         currentLng: { not: null },

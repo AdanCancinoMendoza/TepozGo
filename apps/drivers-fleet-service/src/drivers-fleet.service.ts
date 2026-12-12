@@ -16,6 +16,7 @@ import {
   UpdateDriverDocumentsDto,
   UpdateDriverOnlineStatusDto,
   UpdateDriverPhotosDto,
+  UpdateDriverRatesDto,
   throwRpcHttpError,
 } from '@app/common';
 import { PrismaService, SupabaseStorageService } from '@app/database';
@@ -205,7 +206,22 @@ export class DriversFleetService {
     }
 
     const walletBalanceMxn = Number(driver.walletBalanceMxn ?? 0);
-    const creditLimitMxn = Number(driver.creditLimitMxn ?? 10);
+    const creditLimitMxn = this.resolveEffectiveCreditLimit(driver.creditLimitMxn);
+    const isFrozen = this.isWalletFrozen(walletBalanceMxn, driver.billingStatus, creditLimitMxn);
+    let isOnline = driver.isOnline;
+    let isAvailable = driver.isAvailable;
+    let status = driver.status;
+    let billingStatus = driver.billingStatus;
+
+    if (isFrozen) {
+      if (isOnline || isAvailable || status !== DriverStatus.OFFLINE || billingStatus.toUpperCase() !== 'FROZEN') {
+        await this.enforceFrozenOffline(driver.id);
+      }
+      isOnline = false;
+      isAvailable = false;
+      status = DriverStatus.OFFLINE;
+      billingStatus = 'FROZEN';
+    }
 
     return {
       id: driver.id,
@@ -221,16 +237,19 @@ export class DriversFleetService {
       licenseNumber: driver.licenseNumber,
       driverPhotoUrl: driver.driverPhotoUrl,
       taxiPhotoUrl: driver.taxiPhotoUrl,
-      isOnline: driver.isOnline,
-      isAvailable: driver.isAvailable,
+      baseFareMxn: Number(driver.baseFareMxn ?? 35),
+      rateUnit: (driver.rateUnit === 'BLOCKS' ? 'BLOCKS' : 'KM') as 'KM' | 'BLOCKS',
+      pricePerUnitMxn: Number(driver.pricePerUnitMxn ?? 12),
+      isOnline,
+      isAvailable,
       isActive: driver.user.isActive,
-      status: driver.status,
+      status,
       verificationStatus: driver.verificationStatus,
       verificationNotes: driver.verificationNotes,
       isVerified: driver.isVerified,
       verifiedAt: driver.verifiedAt,
       walletBalanceMxn,
-      billingStatus: driver.billingStatus,
+      billingStatus,
       creditLimitMxn,
       ratingAvg: driver.ratingAvg || driver.user.ratingAvg,
       ratingCount: driver.user.ratingCount,
@@ -275,10 +294,12 @@ export class DriversFleetService {
         );
       }
 
-      if (driver.billingStatus.toUpperCase() === 'FROZEN') {
+      const walletBalanceMxn = Number(driver.walletBalanceMxn ?? 0);
+      if (this.isWalletFrozen(walletBalanceMxn, driver.billingStatus, driver.creditLimitMxn)) {
+        await this.enforceFrozenOffline(driver.id);
         throwRpcHttpError(
           HttpStatus.PAYMENT_REQUIRED,
-          'Tu monedero está congelado (FROZEN). Recarga saldo para volver a conectarte',
+          'Tu cuenta llegó al límite de -5 monedas. Recarga saldo para volver a conectarte y aparecer a los pasajeros.',
         );
       }
     }
@@ -390,10 +411,12 @@ export class DriversFleetService {
           'Tu cuenta aún no está aprobada para conectarte y recibir viajes',
         );
       }
-      if (driver.billingStatus.toUpperCase() === 'FROZEN') {
+      const walletBalanceMxn = Number(driver.walletBalanceMxn ?? 0);
+      if (this.isWalletFrozen(walletBalanceMxn, driver.billingStatus, driver.creditLimitMxn)) {
+        await this.enforceFrozenOffline(driver.id);
         throwRpcHttpError(
           HttpStatus.PAYMENT_REQUIRED,
-          'Tu monedero está congelado (FROZEN). Recarga saldo para volver a conectarte',
+          'Tu cuenta llegó al límite de -5 monedas. Recarga saldo para volver a conectarte y aparecer a los pasajeros.',
         );
       }
     }
@@ -542,7 +565,19 @@ export class DriversFleetService {
     }
 
     const walletBalanceMxn = Number(driver.walletBalanceMxn ?? 0);
-    const creditLimitMxn = Number(driver.creditLimitMxn ?? 10);
+    const creditLimitMxn = this.resolveEffectiveCreditLimit(driver.creditLimitMxn);
+    const isFrozen = this.isWalletFrozen(walletBalanceMxn, driver.billingStatus, creditLimitMxn);
+    const billingStatus = isFrozen ? 'FROZEN' : driver.billingStatus;
+    if (
+      isFrozen &&
+      (driver.isOnline ||
+        driver.isAvailable ||
+        driver.status !== DriverStatus.OFFLINE ||
+        driver.billingStatus.toUpperCase() !== 'FROZEN')
+    ) {
+      await this.enforceFrozenOffline(driver.id);
+    }
+
     const feePerRideMxn = 1.0;
     const availableRides = Math.max(0, Math.floor((walletBalanceMxn + creditLimitMxn) / feePerRideMxn));
     const speiClabe = this.config.get<string>('TEPOZGO_SPEI_CLABE', '646180110400000001');
@@ -550,13 +585,46 @@ export class DriversFleetService {
 
     return {
       walletBalanceMxn,
-      billingStatus: driver.billingStatus,
+      billingStatus,
       feePerRideMxn,
       availableRides,
       creditLimitMxn,
       speiClabe,
       speiReference: `TEPOZ-${unitRef || driver.id.slice(0, 6).toUpperCase()}`,
     };
+  }
+
+  private resolveEffectiveCreditLimit(rawCreditLimit: unknown): number {
+    const parsed = Number(rawCreditLimit ?? 5);
+    return Number.isFinite(parsed) && parsed > 0 ? Math.min(parsed, 5) : 5;
+  }
+
+  private isWalletFrozen(balanceMxn: number, billingStatus: string, rawCreditLimit: unknown): boolean {
+    const limit = this.resolveEffectiveCreditLimit(rawCreditLimit);
+    return billingStatus.toUpperCase() === 'FROZEN' || balanceMxn <= -limit;
+  }
+
+  private async enforceFrozenOffline(driverId: string): Promise<void> {
+    await this.prisma.driver.update({
+      where: { id: driverId },
+      data: {
+        isOnline: false,
+        isAvailable: false,
+        status: DriverStatus.OFFLINE,
+        billingStatus: 'FROZEN',
+      },
+    });
+    await this.redis.removeDriverLocation(driverId);
+    await this.redis.publishRealtime(REALTIME_CHANNEL, {
+      action: 'leave_room',
+      targetRoom: SOCKET_ROOMS.driver(driverId),
+      room: SOCKET_ROOMS.driversOnline(),
+    });
+    await this.redis.publishRealtime(REALTIME_CHANNEL, {
+      room: SOCKET_ROOMS.driversOnline(),
+      event: SOCKET_EVENTS.GEO_DRIVER_UNAVAILABLE,
+      data: { driverId, status: DriverStatus.OFFLINE },
+    });
   }
 
   async getWalletLedger(userId: string, limit = 50, offset = 0) {
@@ -893,5 +961,27 @@ export class DriversFleetService {
     }
 
     return this.getMyDriverProfile(updated.userId);
+  }
+
+  async updateDriverRates(userId: string, dto: UpdateDriverRatesDto) {
+    const driver = await this.prisma.driver.findUnique({ where: { userId } });
+    if (!driver) {
+      throwRpcHttpError(HttpStatus.NOT_FOUND, 'Perfil de conductor no encontrado');
+    }
+
+    const rateUnit = dto.rateUnit === 'BLOCKS' ? 'BLOCKS' : 'KM';
+    const baseFareMxn = Math.round(Number(dto.baseFareMxn) * 100) / 100;
+    const pricePerUnitMxn = Math.round(Number(dto.pricePerUnitMxn) * 100) / 100;
+
+    await this.prisma.driver.update({
+      where: { id: driver.id },
+      data: {
+        baseFareMxn,
+        rateUnit,
+        pricePerUnitMxn,
+      },
+    });
+
+    return this.getMyDriverProfile(userId);
   }
 }
