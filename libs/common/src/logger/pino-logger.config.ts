@@ -1,7 +1,17 @@
 import { Params } from 'nestjs-pino';
 
+function hasPinoPretty(): boolean {
+  try {
+    require.resolve('pino-pretty');
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export function buildPinoLoggerConfig(serviceName: string): Params {
   const isDev = process.env.NODE_ENV !== 'production';
+  const usePretty = isDev && hasPinoPretty();
   return {
     pinoHttp: {
       name: serviceName,
@@ -13,7 +23,7 @@ export function buildPinoLoggerConfig(serviceName: string): Params {
         'req.body.refreshToken',
         'req.body.code',
       ],
-      transport: isDev
+      transport: usePretty
         ? {
             target: 'pino-pretty',
             options: {
