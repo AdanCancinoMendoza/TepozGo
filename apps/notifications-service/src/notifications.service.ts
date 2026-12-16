@@ -121,4 +121,35 @@ export class NotificationsService implements OnModuleInit {
     // Punto de integración listo para Twilio / WhatsApp Cloud API / Vonage
     this.logger.log(`Enviando OTP vía proveedor=${provider} a ${phone}`);
   }
+
+  async sendAdminTelegramAlert(message: string): Promise<void> {
+    const botToken = this.config.get<string>('TELEGRAM_BOT_TOKEN')?.trim();
+    const chatId = this.config.get<string>('TELEGRAM_ADMIN_CHAT_ID')?.trim();
+    if (!botToken || !chatId) {
+      this.logger.warn(
+        'TELEGRAM_BOT_TOKEN o TELEGRAM_ADMIN_CHAT_ID no configurados; alerta SOS solo en logs y TepozAdmin.',
+      );
+      return;
+    }
+
+    try {
+      const res = await fetch(`https://api.telegram.org/bot${botToken}/sendMessage`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          chat_id: chatId,
+          text: message,
+          disable_web_page_preview: false,
+        }),
+        signal: AbortSignal.timeout(10000),
+      });
+      if (!res.ok) {
+        this.logger.error(`Error Telegram SOS HTTP ${res.status}: ${await res.text()}`);
+      } else {
+        this.logger.log('Alerta SOS enviada al administrador por Telegram.');
+      }
+    } catch (err) {
+      this.logger.error(`Error enviando Telegram SOS: ${(err as Error).message}`);
+    }
+  }
 }

@@ -12,7 +12,11 @@ async function bootstrap() {
   const logger = app.get(Logger);
   app.useLogger(logger);
 
-  app.use(helmet());
+  app.use(
+    helmet({
+      contentSecurityPolicy: false,
+    }),
+  );
 
   const corsOrigins = (process.env.CORS_ORIGINS || '*')
     .split(',')
@@ -24,7 +28,7 @@ async function bootstrap() {
   });
 
   app.setGlobalPrefix('api/v1', {
-    exclude: ['health', 'health/ping'],
+    exclude: ['health', 'health/ping', 'track/:token'],
   });
 
   app.useGlobalPipes(

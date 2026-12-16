@@ -106,6 +106,18 @@ export class ChatSafetyService {
     });
   }
 
+  private resolvePublicShareBaseUrl(): string {
+    const configured = this.config.get<string>('PUBLIC_SHARE_BASE_URL')?.trim();
+    const renderUrl = this.config.get<string>('RENDER_EXTERNAL_URL')?.trim();
+    if (configured && !configured.includes('tepozgo.app')) {
+      return configured.replace(/\/+$/, '');
+    }
+    if (renderUrl) {
+      return `${renderUrl.replace(/\/+$/, '')}/track`;
+    }
+    return 'https://tepozgo-ii1j.onrender.com/track';
+  }
+
   async createShareLink(rideId: string, userId: string) {
     const ride = await this.prisma.ride.findUnique({ where: { id: rideId } });
     if (!ride || ride.passengerId !== userId) {
@@ -128,7 +140,7 @@ export class ChatSafetyService {
       },
     });
 
-    const baseUrl = this.config.get<string>('PUBLIC_SHARE_BASE_URL', 'https://tepozgo.app/track');
+    const baseUrl = this.resolvePublicShareBaseUrl();
     return {
       shareToken: link.shareToken,
       shareUrl: `${baseUrl}/${link.shareToken}`,
@@ -167,12 +179,26 @@ export class ChatSafetyService {
       ? await this.redis.getDriverLocation(link.ride.driverId)
       : null;
 
+    const latestSos = await this.prisma.safetyEvent.findFirst({
+      where: {
+        rideId: link.ride.id,
+        category: SafetyCategory.SOS,
+        status: SafetyEventStatus.OPEN,
+      },
+      orderBy: { createdAt: 'desc' },
+      select: { id: true, lat: true, lng: true, description: true, createdAt: true },
+    });
+
     return {
       rideId: link.ride.id,
       status: link.ride.status,
       passengerName: link.ride.passenger.name,
       pickupAddress: link.ride.pickupAddress,
+      pickupLat: link.ride.pickupLat,
+      pickupLng: link.ride.pickupLng,
       destAddress: link.ride.destAddress,
+      destLat: link.ride.destLat,
+      destLng: link.ride.destLng,
       driver: link.ride.driver
         ? {
             name: link.ride.driver.user.name,
@@ -184,6 +210,7 @@ export class ChatSafetyService {
           }
         : null,
       liveLocation,
+      sosAlert: latestSos,
     };
   }
 
@@ -213,21 +240,63 @@ export class ChatSafetyService {
       },
     });
 
+    // Generar o reutilizar enlace de rastreo en vivo para compartir por WhatsApp y al Admin
+    let shareUrl: string | null = null;
+    if (ride && ride.status !== RideStatus.COMPLETED && ride.status !== RideStatus.CANCELLED) {
+      const existingLink = await this.prisma.rideShareLink.findFirst({
+        where: {
+          rideId: ride.id,
+          revokedAt: null,
+          expiresAt: { gt: new Date() },
+        },
+        orderBy: { createdAt: 'desc' },
+      });
+
+      const token =
+        existingLink?.shareToken ??
+        (
+          await this.prisma.rideShareLink.create({
+            data: {
+              rideId: ride.id,
+              createdBy: userId,
+              shareToken: randomBytes(24).toString('hex'),
+              expiresAt: new Date(Date.now() + 6 * 60 * 60 * 1000),
+            },
+          })
+        ).shareToken;
+
+      shareUrl = `${this.resolvePublicShareBaseUrl()}/${token}`;
+    }
+
+    const mapsUrl =
+      dto.lat !== undefined && dto.lng !== undefined
+        ? `https://maps.google.com/?q=${dto.lat},${dto.lng}`
+        : null;
+
     this.notificationsClient.emit(NOTIFICATION_EVENTS.SAFETY_SOS_TRIGGERED, {
       eventId: event.id,
       user,
       coords: { lat: dto.lat, lng: dto.lng },
+      mapsUrl,
+      shareUrl,
       ride: ride
         ? {
             id: ride.id,
             taxiNumber: ride.driver?.taxiNumber,
             concessionPlate: ride.driver?.concessionPlate,
+            vehicleModel: ride.driver?.vehicleModel,
             driverName: ride.driver?.user.name,
+            driverPhone: ride.driver?.user.phone,
           }
         : null,
     });
 
-    return event;
+    return {
+      ...event,
+      shareUrl,
+      mapsUrl,
+      emergencyContact: user?.emergencyContact ?? null,
+    };
   }
 
   async createReport(userId: string, dto: CreateSafetyReportDto) {

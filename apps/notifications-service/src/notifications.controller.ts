@@ -144,7 +144,44 @@ export class NotificationsController {
   }
 
   @EventPattern(NOTIFICATION_EVENTS.SAFETY_SOS_TRIGGERED)
-  async onSosTriggered(@Payload() data: Record<string, unknown>) {
+  async onSosTriggered(
+    @Payload()
+    data: {
+      eventId?: string;
+      user?: { name?: string; phone?: string; emergencyContact?: string } | null;
+      coords?: { lat?: number; lng?: number };
+      mapsUrl?: string | null;
+      shareUrl?: string | null;
+      ride?: {
+        id?: string;
+        taxiNumber?: string;
+        concessionPlate?: string;
+        vehicleModel?: string;
+        driverName?: string;
+        driverPhone?: string;
+      } | null;
+    },
+  ) {
     this.logger.error(`🚨 ALERTA SOS RECIBIDA: ${JSON.stringify(data)}`);
+
+    const lines = [
+      '🚨 ALERTA SOS — TEPOZGO',
+      '',
+      `👤 Pasajero: ${data.user?.name || 'Desconocido'}`,
+      data.user?.phone ? `📱 Tel. Pasajero: ${data.user.phone}` : null,
+      data.user?.emergencyContact
+        ? `🆘 Contacto de seguridad: ${data.user.emergencyContact}`
+        : null,
+      '',
+      data.ride
+        ? `🚕 Taxista: ${data.ride.driverName || 'N/D'} (${data.ride.taxiNumber || 'Unidad'} · ${data.ride.concessionPlate || 'Sin placas'})`
+        : '🚕 Sin viaje activo asociado',
+      data.ride?.driverPhone ? `📞 Tel. Taxista: ${data.ride.driverPhone}` : null,
+      '',
+      data.shareUrl ? `🔴 Mapa EN VIVO: ${data.shareUrl}` : null,
+      data.mapsUrl ? `📍 Google Maps: ${data.mapsUrl}` : null,
+    ].filter(Boolean);
+
+    await this.service.sendAdminTelegramAlert(lines.join('\n'));
   }
 }

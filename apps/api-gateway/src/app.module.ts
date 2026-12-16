@@ -18,6 +18,7 @@ import { GeoController } from './controllers/geo.controller';
 import { HealthController } from './controllers/health.controller';
 import { RidesController } from './controllers/rides.controller';
 import { SpotsController } from './controllers/spots.controller';
+import { TrackController } from './controllers/track.controller';
 import { UsersController } from './controllers/users.controller';
 import { KeepAliveService } from './keep-alive/keep-alive.service';
 import { RealtimeGateway } from './realtime/realtime.gateway';
@@ -75,6 +76,7 @@ const embeddedCoreModules =
     DriversController,
     GeoController,
     SpotsController,
+    TrackController,
     RidesController,
     ChatSafetyController,
   ],
