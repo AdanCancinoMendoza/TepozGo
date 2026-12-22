@@ -164,6 +164,8 @@ model Driver {
   baseFareMxn        Decimal                                @default(35) @map("base_fare_mxn") @db.Decimal(10, 2)
   rateUnit           String                                 @default("KM") @map("rate_unit") @db.VarChar(16)
   pricePerUnitMxn    Decimal                                @default(12) @map("price_per_unit_mxn") @db.Decimal(10, 2)
+  zoneId             String?                                @map("zone_id") @db.Uuid
+  homeLocality       String?                                @map("home_locality") @db.VarChar(100)
   currentLat        Float?                                 @map("current_lat")
   currentLng        Float?                                 @map("current_lng")
   currentBearing    Float?                                 @map("current_bearing")
@@ -173,12 +175,14 @@ model Driver {
   updatedAt         DateTime                               @updatedAt @map("updated_at")
 
   user         User                 @relation(fields: [userId], references: [id], onDelete: Cascade)
+  zone         ServiceZone?         @relation(fields: [zoneId], references: [id], onDelete: SetNull)
   rides        Ride[]               @relation("DriverRides")
   offers       RideOffer[]
   payments     DriverPayment[]
   walletLedger DriverWalletLedger[]
 
   @@index([status])
+  @@index([zoneId])
   @@map("drivers")
 }
 
@@ -388,4 +392,43 @@ model FeaturedSpotRating {
   @@unique([spotKey, userId], map: "uq_featured_spot_rating_once")
   @@index([spotKey], map: "idx_featured_spot_ratings_key")
   @@map("featured_spot_ratings")
+}
+
+model ServiceZone {
+  id                      String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  name                    String   @db.VarChar(100)
+  municipality            String   @db.VarChar(100)
+  centerLat               Float    @map("center_lat")
+  centerLng               Float    @map("center_lng")
+  radiusKm                Float    @default(5) @map("radius_km")
+  pickupSurchargeEnabled  Boolean  @default(false) @map("pickup_surcharge_enabled")
+  freePickupKm            Float    @default(1) @map("free_pickup_km")
+  pickupSurchargePerKmMxn Decimal  @default(6) @map("pickup_surcharge_per_km_mxn") @db.Decimal(10, 2)
+  isActive                Boolean  @default(true) @map("is_active")
+  createdAt               DateTime @default(now()) @map("created_at")
+  updatedAt               DateTime @updatedAt @map("updated_at")
+
+  stands  TaxiStand[]
+  drivers Driver[]
+
+  @@index([isActive])
+  @@map("service_zones")
+}
+
+model TaxiStand {
+  id          String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  zoneId      String?  @map("zone_id") @db.Uuid
+  name        String   @db.VarChar(120)
+  description String?  @db.VarChar(200)
+  lat         Float
+  lng         Float
+  isActive    Boolean  @default(true) @map("is_active")
+  createdAt   DateTime @default(now()) @map("created_at")
+  updatedAt   DateTime @updatedAt @map("updated_at")
+
+  zone ServiceZone? @relation(fields: [zoneId], references: [id], onDelete: SetNull)
+
+  @@index([isActive])
+  @@index([zoneId])
+  @@map("taxi_stands")
 }

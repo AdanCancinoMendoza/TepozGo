@@ -101,6 +101,8 @@ export class RidesBiddingService {
       room: SOCKET_ROOMS.ride(ride.id),
     });
 
+    const matchedZone = await this.findMatchingServiceZone(dto.pickupLat, dto.pickupLng);
+
     const newRequestPayload = {
       rideId: ride.id,
       passengerName: ride.passenger.name,
@@ -114,10 +116,21 @@ export class RidesBiddingService {
       destLng: ride.destLng,
       suggestedFareMxn: Number(ride.suggestedFareMxn),
       distanceKm: ride.distanceKm !== null ? Number(ride.distanceKm) : 0,
+      zoneId: matchedZone?.id ?? null,
+      zoneName: matchedZone?.name ?? null,
+      pickupSurchargeEnabled: matchedZone?.pickupSurchargeEnabled ?? false,
+      freePickupKm: matchedZone?.freePickupKm ?? 1,
+      pickupSurchargePerKmMxn: matchedZone ? Number(matchedZone.pickupSurchargePerKmMxn) : 6,
     };
 
-    // Emitir a choferes online y disponibles en un radio de 6 km (con respaldo en drivers:online si ninguno tiene GPS aún)
-    const nearbyDriverIds = await this.findNearbyOnlineDriverIds(dto.pickupLat, dto.pickupLng, 6);
+    // Emitir a choferes online y disponibles de la zona de cobertura o dentro del radio
+    const dispatchRadiusKm = matchedZone ? Math.max(6, matchedZone.radiusKm) : 6;
+    const nearbyDriverIds = await this.findNearbyOnlineDriverIds(
+      dto.pickupLat,
+      dto.pickupLng,
+      dispatchRadiusKm,
+      matchedZone?.id ?? null,
+    );
     if (nearbyDriverIds.length > 0) {
       await Promise.all(
         nearbyDriverIds.map((driverId) =>
@@ -168,6 +181,10 @@ export class RidesBiddingService {
       take: 50,
     });
 
+    const activeZones = await this.prisma.serviceZone.findMany({
+      where: { isActive: true },
+    });
+
     return searchingRides
       .map((ride) => {
         const pickupDistanceKm = calculateHaversineKm(
@@ -176,7 +193,12 @@ export class RidesBiddingService {
           ride.pickupLat,
           ride.pickupLng,
         );
-        if (pickupDistanceKm > radiusKm) return null;
+        const zone = this.matchZoneFromList(activeZones, ride.pickupLat, ride.pickupLng);
+        const effectiveRadius = zone ? Math.max(radiusKm, zone.radiusKm) : radiusKm;
+        if (pickupDistanceKm > effectiveRadius) return null;
+
+        const pickupSurchargeMxn = this.computePickupSurchargeMxn(pickupDistanceKm, zone);
+        const baseSuggested = Number(ride.suggestedFareMxn);
 
         return {
           rideId: ride.id,
@@ -189,7 +211,13 @@ export class RidesBiddingService {
           destAddress: ride.destAddress,
           destLat: ride.destLat,
           destLng: ride.destLng,
-          suggestedFareMxn: Number(ride.suggestedFareMxn),
+          suggestedFareMxn: baseSuggested + pickupSurchargeMxn,
+          pickupSurchargeMxn,
+          zoneId: zone?.id ?? null,
+          zoneName: zone?.name ?? null,
+          pickupSurchargeEnabled: zone?.pickupSurchargeEnabled ?? false,
+          freePickupKm: zone?.freePickupKm ?? 1,
+          pickupSurchargePerKmMxn: zone ? Number(zone.pickupSurchargePerKmMxn) : 6,
           distanceKm: ride.distanceKm !== null ? Number(ride.distanceKm) : 0,
           pickupDistanceKm,
           createdAt: ride.createdAt,
@@ -1045,10 +1073,54 @@ export class RidesBiddingService {
     return this.formatActiveRide(ride);
   }
 
+  private matchZoneFromList<
+    T extends {
+      centerLat: number;
+      centerLng: number;
+      radiusKm: number;
+    },
+  >(zones: T[], lat: number, lng: number): T | null {
+    let best: T | null = null;
+    let bestDist = Infinity;
+    for (const z of zones) {
+      const dist = calculateHaversineKm(lat, lng, z.centerLat, z.centerLng);
+      if (dist <= z.radiusKm && dist < bestDist) {
+        bestDist = dist;
+        best = z;
+      }
+    }
+    return best;
+  }
+
+  private async findMatchingServiceZone(lat: number, lng: number) {
+    const activeZones = await this.prisma.serviceZone.findMany({
+      where: { isActive: true },
+    });
+    return this.matchZoneFromList(activeZones, lat, lng);
+  }
+
+  private computePickupSurchargeMxn(
+    pickupDistanceKm: number,
+    zone: {
+      pickupSurchargeEnabled: boolean;
+      freePickupKm: number;
+      pickupSurchargePerKmMxn: unknown;
+    } | null,
+  ): number {
+    if (!zone || !zone.pickupSurchargeEnabled) return 0;
+    const freeKm = Math.max(0, Number(zone.freePickupKm ?? 1));
+    if (pickupDistanceKm <= freeKm) return 0;
+    const extraKm = pickupDistanceKm - freeKm;
+    const ratePerKm = Math.max(0, Number(zone.pickupSurchargePerKmMxn ?? 6));
+    const raw = extraKm * ratePerKm;
+    return Math.max(5, Math.round(raw / 5) * 5);
+  }
+
   private async findNearbyOnlineDriverIds(
     lat: number,
     lng: number,
     radiusKm: number,
+    preferredZoneId: string | null = null,
   ): Promise<string[]> {
     const freshCutoff = new Date(Date.now() - 2 * 60 * 1000);
     const candidates = await this.prisma.driver.findMany({
@@ -1063,7 +1135,7 @@ export class RidesBiddingService {
         currentLat: { not: null },
         currentLng: { not: null },
       },
-      select: { id: true, currentLat: true, currentLng: true },
+      select: { id: true, zoneId: true, currentLat: true, currentLng: true },
     });
 
     const ids: string[] = [];
@@ -1071,7 +1143,9 @@ export class RidesBiddingService {
       const meta = await this.redis.getDriverLocation(driver.id);
       const dLat = meta?.lat ?? driver.currentLat!;
       const dLng = meta?.lng ?? driver.currentLng!;
-      if (calculateHaversineKm(lat, lng, dLat, dLng) <= radiusKm) {
+      const inZone = Boolean(preferredZoneId && driver.zoneId === preferredZoneId);
+      const distKm = calculateHaversineKm(lat, lng, dLat, dLng);
+      if (inZone || distKm <= radiusKm) {
         ids.push(driver.id);
       }
     }
