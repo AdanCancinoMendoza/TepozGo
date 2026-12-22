@@ -22,7 +22,9 @@ export class RidesBiddingController {
   }
 
   @MessagePattern(RIDES_PATTERNS.GET_NEARBY_RIDES)
-  getNearbyRides(@Payload() query: NearbyRidesQueryDto) {
+  getNearbyRides(
+    @Payload() query: NearbyRidesQueryDto & { userId?: string; driverId?: string | null },
+  ) {
     return this.service.getNearbyRides(query);
   }
 

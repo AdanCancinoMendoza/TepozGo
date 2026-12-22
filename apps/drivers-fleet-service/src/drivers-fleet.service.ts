@@ -88,6 +88,8 @@ export class DriversFleetService {
           licenseNumber: dto.licenseNumber,
           driverPhotoUrl: dto.driverPhotoUrl,
           taxiPhotoUrl: dto.taxiPhotoUrl,
+          zoneId: dto.zoneId?.trim() || null,
+          homeLocality: dto.homeLocality?.trim() || null,
           status: DriverStatus.OFFLINE,
           isOnline: false,
           isAvailable: true,
@@ -168,6 +170,8 @@ export class DriversFleetService {
           licenseNumber: dto.licenseNumber,
           driverPhotoUrl: dto.driverPhotoUrl,
           taxiPhotoUrl: dto.taxiPhotoUrl,
+          zoneId: dto.zoneId?.trim() || null,
+          homeLocality: dto.homeLocality?.trim() || null,
           status: DriverStatus.OFFLINE,
           isOnline: false,
           isAvailable: true,
@@ -184,6 +188,14 @@ export class DriversFleetService {
     const driver = await this.prisma.driver.findUnique({
       where: { userId },
       include: {
+        zone: {
+          select: {
+            id: true,
+            name: true,
+            municipality: true,
+            radiusKm: true,
+          },
+        },
         user: {
           select: {
             id: true,
@@ -235,6 +247,9 @@ export class DriversFleetService {
       vehicleModel: driver.vehicleModel,
       vehicleColor: driver.vehicleColor,
       licenseNumber: driver.licenseNumber,
+      zoneId: driver.zoneId ?? null,
+      zoneName: driver.zone?.name ?? null,
+      homeLocality: driver.homeLocality ?? driver.zone?.name ?? null,
       driverPhotoUrl: driver.driverPhotoUrl,
       taxiPhotoUrl: driver.taxiPhotoUrl,
       baseFareMxn: Number(driver.baseFareMxn ?? 35),
@@ -490,6 +505,14 @@ export class DriversFleetService {
     const driver = await this.prisma.driver.findUnique({
       where: { id: driverId },
       include: {
+        zone: {
+          select: {
+            id: true,
+            name: true,
+            municipality: true,
+            radiusKm: true,
+          },
+        },
         user: { select: { name: true, phone: true } },
       },
     });
@@ -751,6 +774,14 @@ export class DriversFleetService {
     const driver = await this.prisma.driver.findUnique({
       where: { userId },
       include: {
+        zone: {
+          select: {
+            id: true,
+            name: true,
+            municipality: true,
+            radiusKm: true,
+          },
+        },
         user: { select: { id: true, ratingAvg: true, ratingCount: true } },
       },
     });

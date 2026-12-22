@@ -110,7 +110,11 @@ export class DriverAppController {
     if (user.role !== UserRole.DRIVER && user.role !== UserRole.ADMIN && !user.driverId) {
       throw new ForbiddenException('Solo conductores registrados pueden consultar solicitudes cercanas');
     }
-    return sendRpc(this.ridesClient, RIDES_PATTERNS.GET_NEARBY_RIDES, query);
+    return sendRpc(this.ridesClient, RIDES_PATTERNS.GET_NEARBY_RIDES, {
+      ...query,
+      userId: user.userId,
+      driverId: user.driverId ?? null,
+    });
   }
 
   @Post('rides/:id/offers')

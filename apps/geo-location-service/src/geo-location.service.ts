@@ -279,6 +279,20 @@ export class GeoLocationService {
     const radiusKm = query.radiusKm ?? 4;
     const freshCutoff = new Date(Date.now() - FRESH_LOCATION_WINDOW_MS);
 
+    // 0. Detectar si el pasajero está dentro de alguna Zona / Pueblo de cobertura activa
+    const activeZones = await this.prisma.serviceZone.findMany({
+      where: { isActive: true },
+    });
+    let matchedZone: (typeof activeZones)[number] | null = null;
+    let bestZoneDist = Number.POSITIVE_INFINITY;
+    for (const z of activeZones) {
+      const d = calculateHaversineKm(query.lat, query.lng, z.centerLat, z.centerLng);
+      if (d <= z.radiusKm && d < bestZoneDist) {
+        bestZoneDist = d;
+        matchedZone = z;
+      }
+    }
+
     // 1. Buscar choferes online + disponibles con ubicación reciente (< 2 min) y saldo válido (> -5) en Postgres
     const freshDrivers = await this.prisma.driver.findMany({
       where: {
@@ -294,6 +308,7 @@ export class GeoLocationService {
       },
       include: {
         user: { select: { name: true, phone: true } },
+        zone: { select: { id: true, name: true, municipality: true } },
       },
     });
 
@@ -301,7 +316,7 @@ export class GeoLocationService {
       return [];
     }
 
-    // 2. Enriquecer con coordenadas exactas en vivo de Redis (si existen) y filtrar por radio
+    // 2. Enriquecer con coordenadas exactas en vivo de Redis (si existen) y filtrar por zona / cobertura
     const enriched = await Promise.all(
       freshDrivers.map(async (driver) => {
         const meta = await this.redis.getDriverLocation(driver.id);
@@ -316,7 +331,21 @@ export class GeoLocationService {
         }
 
         const distanceKm = calculateHaversineKm(query.lat, query.lng, lat, lng);
-        if (distanceKm > radiusKm) {
+
+        if (matchedZone) {
+          // Si el taxista está asignado a OTRA zona distinta, no debe mostrarse en esta zona
+          if (driver.zoneId && driver.zoneId !== matchedZone.id) {
+            return null;
+          }
+          // Taxistas asignados a esta zona se muestran en toda su cobertura; sin zona usan el radio de la zona
+          const maxVisibleKm =
+            driver.zoneId === matchedZone.id
+              ? Math.max(radiusKm, matchedZone.radiusKm * 1.5)
+              : Math.max(radiusKm, matchedZone.radiusKm);
+          if (distanceKm > maxVisibleKm) {
+            return null;
+          }
+        } else if (distanceKm > radiusKm) {
           return null;
         }
 
@@ -328,6 +357,9 @@ export class GeoLocationService {
           vehicleModel: driver.vehicleModel,
           vehicleColor: driver.vehicleColor,
           phone: driver.user.phone,
+          zoneId: driver.zoneId ?? null,
+          zoneName: driver.zone?.name ?? null,
+          homeLocality: driver.homeLocality ?? driver.zone?.name ?? null,
           driverPhotoUrl: driver.driverPhotoUrl,
           taxiPhotoUrl: driver.taxiPhotoUrl,
           ratingAvg: driver.ratingAvg,

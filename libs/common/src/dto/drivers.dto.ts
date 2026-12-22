@@ -53,6 +53,16 @@ export class RegisterDriverDto {
   @IsOptional()
   @IsString()
   taxiPhotoUrl?: string;
+
+  @ApiPropertyOptional({ example: 'uuid-de-la-zona' })
+  @IsOptional()
+  @IsString()
+  zoneId?: string;
+
+  @ApiPropertyOptional({ example: 'Quecholac' })
+  @IsOptional()
+  @IsString()
+  homeLocality?: string;
 }
 
 export class RegisterDriverAccountDto extends RegisterDriverDto {
@@ -243,6 +253,16 @@ export class UpdateDriverDocumentsDto {
   @IsOptional()
   @IsString()
   taxiPhotoUrl?: string;
+
+  @ApiPropertyOptional({ example: 'uuid-de-la-zona' })
+  @IsOptional()
+  @IsString()
+  zoneId?: string;
+
+  @ApiPropertyOptional({ example: 'Quecholac' })
+  @IsOptional()
+  @IsString()
+  homeLocality?: string;
 }
 
 export class UpdateDriverPhotosDto {

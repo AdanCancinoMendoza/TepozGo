@@ -141,7 +141,7 @@ export class RidesBiddingService {
           }),
         ),
       );
-    } else {
+    } else if (!matchedZone) {
       await this.redis.publishRealtime(REALTIME_CHANNEL, {
         room: SOCKET_ROOMS.driversOnline(),
         event: SOCKET_EVENTS.RIDE_NEW_REQUEST,
@@ -165,9 +165,26 @@ export class RidesBiddingService {
     return this.formatRideResponse(ride);
   }
 
-  async getNearbyRides(query: NearbyRidesQueryDto) {
+  async getNearbyRides(
+    query: NearbyRidesQueryDto & { userId?: string; driverId?: string | null },
+  ) {
     const radiusKm = query.radiusKm ?? 5;
     const recentCutoff = new Date(Date.now() - 30 * 60 * 1000);
+
+    // Obtener la zona asignada del taxista que consulta (si tiene una)
+    let driverZoneId: string | null = null;
+    if (query.driverId || query.userId) {
+      const driver = query.driverId
+        ? await this.prisma.driver.findUnique({
+            where: { id: query.driverId },
+            select: { zoneId: true },
+          })
+        : await this.prisma.driver.findUnique({
+            where: { userId: query.userId! },
+            select: { zoneId: true },
+          });
+      driverZoneId = driver?.zoneId ?? null;
+    }
 
     const searchingRides = await this.prisma.ride.findMany({
       where: {
@@ -194,7 +211,17 @@ export class RidesBiddingService {
           ride.pickupLng,
         );
         const zone = this.matchZoneFromList(activeZones, ride.pickupLat, ride.pickupLng);
-        const effectiveRadius = zone ? Math.max(radiusKm, zone.radiusKm) : radiusKm;
+
+        // Si el viaje cayó en una zona y el taxista pertenece a OTRA zona distinta, no mostrarlo
+        if (zone && driverZoneId && driverZoneId !== zone.id) {
+          return null;
+        }
+
+        const effectiveRadius = zone
+          ? driverZoneId === zone.id
+            ? Math.max(radiusKm, zone.radiusKm * 1.5)
+            : Math.max(radiusKm, zone.radiusKm)
+          : radiusKm;
         if (pickupDistanceKm > effectiveRadius) return null;
 
         const pickupSurchargeMxn = this.computePickupSurchargeMxn(pickupDistanceKm, zone);
@@ -1143,9 +1170,21 @@ export class RidesBiddingService {
       const meta = await this.redis.getDriverLocation(driver.id);
       const dLat = meta?.lat ?? driver.currentLat!;
       const dLng = meta?.lng ?? driver.currentLng!;
-      const inZone = Boolean(preferredZoneId && driver.zoneId === preferredZoneId);
       const distKm = calculateHaversineKm(lat, lng, dLat, dLng);
-      if (inZone || distKm <= radiusKm) {
+
+      if (preferredZoneId) {
+        // Respetar estrictamente la asignación por zona:
+        // - Taxistas asignados a esta zona siempre reciben el viaje (dentro de su cobertura ampliada)
+        // - Taxistas sin zona asignada reciben si están dentro del radio
+        // - Taxistas asignados a OTRA zona NO reciben viajes fuera de su zona
+        if (driver.zoneId === preferredZoneId) {
+          if (distKm <= Math.max(radiusKm * 1.5, 15)) {
+            ids.push(driver.id);
+          }
+        } else if (!driver.zoneId && distKm <= radiusKm) {
+          ids.push(driver.id);
+        }
+      } else if (distKm <= radiusKm) {
         ids.push(driver.id);
       }
     }
