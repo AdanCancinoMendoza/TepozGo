@@ -28,7 +28,7 @@ async function bootstrap() {
   });
 
   app.setGlobalPrefix('api/v1', {
-    exclude: ['health', 'health/ping', 'track/:token'],
+    exclude: ['health', 'health/ping', 'track/:token', 'privacy', 'terms', 'delete-account'],
   });
 
   app.useGlobalPipes(

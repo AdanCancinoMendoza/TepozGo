@@ -235,6 +235,19 @@ export class DriverAppController {
     });
   }
 
+  @Get('history-insights')
+  @UseGuards(JwtAuthGuard)
+  @ApiBearerAuth()
+  getHistoryInsights(
+    @CurrentUser() user: AuthenticatedUser,
+    @Query('period') period?: string,
+  ) {
+    return sendRpc(this.driversClient, DRIVERS_PATTERNS.GET_HISTORY_INSIGHTS, {
+      userId: user.userId,
+      period: period || 'week',
+    });
+  }
+
   @Post('wallet/topup')
   @UseGuards(JwtAuthGuard)
   @ApiBearerAuth()

@@ -16,6 +16,7 @@ import { DriverAppController } from './controllers/driver-app.controller';
 import { DriversController } from './controllers/drivers.controller';
 import { GeoController } from './controllers/geo.controller';
 import { HealthController } from './controllers/health.controller';
+import { LegalController } from './controllers/legal.controller';
 import { RidesController } from './controllers/rides.controller';
 import { SpotsController } from './controllers/spots.controller';
 import { TrackController } from './controllers/track.controller';
@@ -71,6 +72,7 @@ const embeddedCoreModules =
   ],
   controllers: [
     HealthController,
+    LegalController,
     AuthController,
     UsersController,
     DriverAppController,

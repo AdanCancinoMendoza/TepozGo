@@ -601,7 +601,8 @@ export class DriversFleetService {
       await this.enforceFrozenOffline(driver.id);
     }
 
-    const feePerRideMxn = 1.0;
+    const parsedFee = Number(this.config.get<string>('PLATFORM_FEE_MXN', '2'));
+    const feePerRideMxn = Number.isFinite(parsedFee) && parsedFee > 0 ? parsedFee : 2.0;
     const availableRides = Math.max(0, Math.floor((walletBalanceMxn + creditLimitMxn) / feePerRideMxn));
     const speiClabe = this.config.get<string>('TEPOZGO_SPEI_CLABE', '646180110400000001');
     const unitRef = driver.taxiNumber.replace(/[^A-Za-z0-9]/g, '').toUpperCase().slice(0, 12);
@@ -1014,5 +1015,353 @@ export class DriversFleetService {
     });
 
     return this.getMyDriverProfile(userId);
+  }
+
+  async getHistoryInsights(userId: string, rawPeriod = 'week') {
+    const period: 'day' | 'week' | 'month' =
+      rawPeriod === 'day' || rawPeriod === 'month' ? rawPeriod : 'week';
+
+    const driver = await this.prisma.driver.findUnique({
+      where: { userId },
+      include: {
+        zone: { select: { id: true, name: true } },
+        user: { select: { name: true, ratingAvg: true, ratingCount: true } },
+      },
+    });
+    if (!driver) {
+      throwRpcHttpError(HttpStatus.NOT_FOUND, 'Perfil de conductor no encontrado');
+    }
+
+    // Calcular ventana de tiempo en hora de México (UTC-6 aproximado estable)
+    const now = new Date();
+    const mxOffsetMs = -6 * 60 * 60 * 1000;
+    const mxNow = new Date(now.getTime() + mxOffsetMs);
+    const mxStartOfTodayUtc = new Date(
+      Date.UTC(mxNow.getUTCFullYear(), mxNow.getUTCMonth(), mxNow.getUTCDate()) - mxOffsetMs,
+    );
+
+    const periodStart =
+      period === 'day'
+        ? mxStartOfTodayUtc
+        : period === 'week'
+          ? new Date(mxStartOfTodayUtc.getTime() - 6 * 24 * 60 * 60 * 1000)
+          : new Date(
+              Date.UTC(mxNow.getUTCFullYear(), mxNow.getUTCMonth(), 1) - mxOffsetMs,
+            );
+
+    // Determinar grupo de compañeros: misma zona si hay >= 2 taxistas en la zona; si no, toda la flotilla
+    let peerDrivers = driver.zoneId
+      ? await this.prisma.driver.findMany({
+          where: { zoneId: driver.zoneId, verificationStatus: 'APPROVED' },
+          select: { id: true },
+        })
+      : [];
+
+    let scopeLabel = driver.zone?.name ? `Zona ${driver.zone.name}` : 'Flotilla TepozGo';
+    if (peerDrivers.length < 2) {
+      peerDrivers = await this.prisma.driver.findMany({
+        where: { verificationStatus: 'APPROVED' },
+        select: { id: true },
+      });
+      scopeLabel = 'Flotilla TepozGo';
+    }
+    const peerIds = Array.from(new Set([...peerDrivers.map((d) => d.id), driver.id]));
+
+    const periodRides = await this.prisma.ride.findMany({
+      where: {
+        driverId: { in: peerIds },
+        status: RideStatus.COMPLETED,
+        createdAt: { gte: periodStart },
+      },
+      include: {
+        passenger: { select: { name: true } },
+      },
+      orderBy: { createdAt: 'desc' },
+    });
+
+    // Agregar métricas por cada compañero
+    const statsByDriver = new Map<string, { trips: number; salesMxn: number }>();
+    for (const id of peerIds) {
+      statsByDriver.set(id, { trips: 0, salesMxn: 0 });
+    }
+
+    const myRides: typeof periodRides = [];
+    for (const r of periodRides) {
+      if (!r.driverId) continue;
+      const fare = Number(r.agreedFareMxn ?? r.suggestedFareMxn ?? 0);
+      const entry = statsByDriver.get(r.driverId) ?? { trips: 0, salesMxn: 0 };
+      entry.trips += 1;
+      entry.salesMxn += fare;
+      statsByDriver.set(r.driverId, entry);
+      if (r.driverId === driver.id) {
+        myRides.push(r);
+      }
+    }
+
+    const myStats = statsByDriver.get(driver.id) ?? { trips: 0, salesMxn: 0 };
+    const allPeersStats = Array.from(statsByDriver.entries()).map(([id, s]) => ({
+      driverId: id,
+      trips: s.trips,
+      salesMxn: Math.round(s.salesMxn * 100) / 100,
+    }));
+
+    const totalPeers = Math.max(1, allPeersStats.length);
+    const peerAvgTrips =
+      Math.round(
+        (allPeersStats.reduce((acc, s) => acc + s.trips, 0) / totalPeers) * 10,
+      ) / 10;
+    const peerAvgSalesMxn =
+      Math.round(
+        (allPeersStats.reduce((acc, s) => acc + s.salesMxn, 0) / totalPeers) * 100,
+      ) / 100;
+
+    const sortedBySales = [...allPeersStats].sort(
+      (a, b) => b.salesMxn - a.salesMxn || b.trips - a.trips,
+    );
+    const sortedByTrips = [...allPeersStats].sort(
+      (a, b) => b.trips - a.trips || b.salesMxn - a.salesMxn,
+    );
+
+    const rankBySales = sortedBySales.findIndex((s) => s.driverId === driver.id) + 1;
+    const rankByTrips = sortedByTrips.findIndex((s) => s.driverId === driver.id) + 1;
+    const topPeerTrips = sortedByTrips[0]?.trips ?? 0;
+    const topPeerSalesMxn = sortedBySales[0]?.salesMxn ?? 0;
+
+    const percentAboveAvgSales =
+      peerAvgSalesMxn > 0
+        ? Math.round(((myStats.salesMxn - peerAvgSalesMxn) / peerAvgSalesMxn) * 100)
+        : myStats.salesMxn > 0
+          ? 100
+          : 0;
+    const percentAboveAvgTrips =
+      peerAvgTrips > 0
+        ? Math.round(((myStats.trips - peerAvgTrips) / peerAvgTrips) * 100)
+        : myStats.trips > 0
+          ? 100
+          : 0;
+
+    const isAboveAverage =
+      myStats.trips > 0 &&
+      (myStats.salesMxn >= peerAvgSalesMxn || myStats.trips >= peerAvgTrips);
+
+    let celebrationTitle = '¡Sigue sumando viajes!';
+    let celebrationMessage =
+      myStats.trips === 0
+        ? `Aún no registras viajes en este periodo. Conéctate para subir en el ranking de ${scopeLabel}.`
+        : `Vas a buen ritmo en ${scopeLabel}. Con unos viajes más superarás el promedio de tus compañeros.`;
+
+    if (isAboveAverage && rankBySales === 1 && myStats.trips > 0) {
+      celebrationTitle = '¡Felicidades, eres el #1!';
+      celebrationMessage =
+        totalPeers > 1
+          ? `Lideras ${scopeLabel} superando a tus compañeros en ventas y viajes. ¡Excelente trabajo!`
+          : `Llevas una racha increíble en ${scopeLabel}. ¡Sigue así!`;
+    } else if (isAboveAverage) {
+      celebrationTitle = '¡Felicidades, estás arriba del promedio!';
+      celebrationMessage = `Ocupas el puesto #${rankBySales} de ${totalPeers} en ${scopeLabel}, superando el rango promedio de tus compañeros.`;
+    }
+
+    // Construir barras animadas según periodo
+    const bars: Array<{ label: string; trips: number; salesMxn: number }> = [];
+    if (period === 'day') {
+      const blocks = [
+        { label: '00-04h', start: 0, end: 4 },
+        { label: '04-08h', start: 4, end: 8 },
+        { label: '08-12h', start: 8, end: 12 },
+        { label: '12-16h', start: 12, end: 16 },
+        { label: '16-20h', start: 16, end: 20 },
+        { label: '20-24h', start: 20, end: 24 },
+      ];
+      for (const b of blocks) {
+        const matched = myRides.filter((r) => {
+          const h = new Date(r.createdAt.getTime() + mxOffsetMs).getUTCHours();
+          return h >= b.start && h < b.end;
+        });
+        bars.push({
+          label: b.label,
+          trips: matched.length,
+          salesMxn: Math.round(
+            matched.reduce(
+              (acc, r) => acc + Number(r.agreedFareMxn ?? r.suggestedFareMxn ?? 0),
+              0,
+            ),
+          ),
+        });
+      }
+    } else if (period === 'week') {
+      const weekdays = ['Dom', 'Lun', 'Mar', 'Mié', 'Jue', 'Vie', 'Sáb'];
+      for (let i = 6; i >= 0; i--) {
+        const dayStart = new Date(mxStartOfTodayUtc.getTime() - i * 24 * 60 * 60 * 1000);
+        const dayEnd = new Date(dayStart.getTime() + 24 * 60 * 60 * 1000);
+        const matched = myRides.filter(
+          (r) => r.createdAt >= dayStart && r.createdAt < dayEnd,
+        );
+        const mxDay = new Date(dayStart.getTime() + mxOffsetMs);
+        bars.push({
+          label: i === 0 ? 'Hoy' : weekdays[mxDay.getUTCDay()],
+          trips: matched.length,
+          salesMxn: Math.round(
+            matched.reduce(
+              (acc, r) => acc + Number(r.agreedFareMxn ?? r.suggestedFareMxn ?? 0),
+              0,
+            ),
+          ),
+        });
+      }
+    } else {
+      for (let w = 0; w < 4; w++) {
+        const startDay = w * 7 + 1;
+        const endDay = w === 3 ? 32 : (w + 1) * 7 + 1;
+        const matched = myRides.filter((r) => {
+          const d = new Date(r.createdAt.getTime() + mxOffsetMs).getUTCDate();
+          return d >= startDay && d < endDay;
+        });
+        bars.push({
+          label: `Sem ${w + 1}`,
+          trips: matched.length,
+          salesMxn: Math.round(
+            matched.reduce(
+              (acc, r) => acc + Number(r.agreedFareMxn ?? r.suggestedFareMxn ?? 0),
+              0,
+            ),
+          ),
+        });
+      }
+    }
+
+    // Calcular kilómetros recorridos y tiempo promedio de viaje del operador en el periodo
+    const haversineKm = (lat1: number, lng1: number, lat2: number, lng2: number): number => {
+      const toRad = (deg: number) => (deg * Math.PI) / 180;
+      const dLat = toRad(lat2 - lat1);
+      const dLng = toRad(lng2 - lng1);
+      const a =
+        Math.sin(dLat / 2) ** 2 +
+        Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.sin(dLng / 2) ** 2;
+      return 6371 * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+    };
+
+    const computeRideDistanceKm = (r: (typeof myRides)[number]): number => {
+      const stored = Number(r.distanceKm ?? 0);
+      if (Number.isFinite(stored) && stored > 0) return stored;
+      if (
+        r.destLat != null &&
+        r.destLng != null &&
+        Number.isFinite(r.pickupLat) &&
+        Number.isFinite(r.pickupLng)
+      ) {
+        return haversineKm(r.pickupLat, r.pickupLng, r.destLat, r.destLng);
+      }
+      return 0;
+    };
+
+    const computeRideDurationMin = (r: (typeof myRides)[number], distKm: number): number => {
+      const endMs = r.completedAt?.getTime();
+      const startMs = r.startedAt?.getTime() ?? r.acceptedAt?.getTime();
+      if (endMs && startMs && endMs > startMs) {
+        const mins = (endMs - startMs) / 60000;
+        if (mins >= 1 && mins <= 240) return mins;
+      }
+      if (distKm > 0) {
+        return Math.max(2, (distKm / 24) * 60);
+      }
+      return 0;
+    };
+
+    let totalDistanceKmRaw = 0;
+    let totalDurationMinRaw = 0;
+    let durationCount = 0;
+    const rideMeta = new Map<string, { distanceKm: number; durationMin: number }>();
+
+    for (const r of myRides) {
+      const distKm = computeRideDistanceKm(r);
+      const durMin = computeRideDurationMin(r, distKm);
+      totalDistanceKmRaw += distKm;
+      if (durMin > 0) {
+        totalDurationMinRaw += durMin;
+        durationCount += 1;
+      }
+      rideMeta.set(r.id, {
+        distanceKm: Math.round(distKm * 10) / 10,
+        durationMin: Math.round(durMin),
+      });
+    }
+
+    const totalDistanceKm = Math.round(totalDistanceKmRaw * 10) / 10;
+    const avgDurationMin =
+      durationCount > 0 ? Math.round((totalDurationMinRaw / durationCount) * 10) / 10 : 0;
+
+    // Obtener comentarios y calificaciones reales dejadas por pasajeros
+    const receivedRatings = await this.prisma.rideRating.findMany({
+      where: { toUserId: driver.userId },
+      include: {
+        fromUser: { select: { name: true } },
+      },
+      orderBy: { createdAt: 'desc' },
+      take: 15,
+    });
+
+    const computedRatingAvg =
+      driver.ratingAvg ||
+      driver.user.ratingAvg ||
+      (receivedRatings.length > 0
+        ? Math.round(
+            (receivedRatings.reduce((acc, item) => acc + item.stars, 0) /
+              receivedRatings.length) *
+              10,
+          ) / 10
+        : 0);
+    const totalRatingsCount = Math.max(
+      Number(driver.user.ratingCount || 0),
+      receivedRatings.length,
+    );
+
+    return {
+      period,
+      scopeLabel,
+      myTrips: myStats.trips,
+      mySalesMxn: Math.round(myStats.salesMxn * 100) / 100,
+      myAvgFareMxn:
+        myStats.trips > 0
+          ? Math.round((myStats.salesMxn / myStats.trips) * 100) / 100
+          : 0,
+      totalDistanceKm,
+      avgDurationMin,
+      myRatingAvg: computedRatingAvg,
+      myRatingCount: totalRatingsCount,
+      totalPeers,
+      rankBySales,
+      rankByTrips,
+      peerAvgTrips,
+      peerAvgSalesMxn,
+      topPeerTrips,
+      topPeerSalesMxn,
+      percentAboveAvgTrips,
+      percentAboveAvgSales,
+      isAboveAverage,
+      celebrationTitle,
+      celebrationMessage,
+      bars,
+      recentComments: receivedRatings.map((rt) => ({
+        id: rt.id,
+        stars: rt.stars,
+        comment: rt.comment ?? '',
+        tags: Array.isArray(rt.tags) ? rt.tags : [],
+        passengerName: rt.fromUser?.name ?? 'Pasajero',
+        createdAt: rt.createdAt.toISOString(),
+      })),
+      recentTrips: myRides.slice(0, 15).map((r) => {
+        const meta = rideMeta.get(r.id);
+        return {
+          id: r.id,
+          pickupAddress: r.pickupAddress,
+          destAddress: r.destAddress || 'Destino acordado',
+          fareMxn: Math.round(Number(r.agreedFareMxn ?? r.suggestedFareMxn ?? 0) * 100) / 100,
+          distanceKm: meta?.distanceKm ?? 0,
+          durationMin: meta?.durationMin ?? 0,
+          completedAt: (r.completedAt ?? r.createdAt).toISOString(),
+          passengerName: r.passenger?.name ?? 'Pasajero',
+        };
+      }),
+    };
   }
 }

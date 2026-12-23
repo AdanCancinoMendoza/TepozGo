@@ -660,7 +660,9 @@ export class RidesBiddingService {
       } | null = null;
 
       if (payload.status === RideStatus.COMPLETED) {
-        const feePerRideMxn = 1.0;
+        const parsedFee = Number(this.config.get<string>('PLATFORM_FEE_MXN', '2'));
+        const feePerRideMxn = Number.isFinite(parsedFee) && parsedFee > 0 ? parsedFee : 2.0;
+        const coinsPerRide = Math.max(1, Math.round(feePerRideMxn));
         const currentBalance = Number(driver.walletBalanceMxn ?? 0);
         const rawCreditLimit = Number(driver.creditLimitMxn ?? 5);
         const creditLimit =
@@ -696,9 +698,9 @@ export class RidesBiddingService {
             driverId: driver.id,
             type: 'RIDE_FEE',
             amountMxn: -feePerRideMxn,
-            coinsDelta: -1,
+            coinsDelta: -coinsPerRide,
             balanceAfterMxn: nextBalance,
-            description: `Cuota de servicio viaje #${ride.id.slice(0, 8)} ($1.00 MXN / 1 moneda)`,
+            description: `Cuota de servicio viaje #${ride.id.slice(0, 8)} ($${feePerRideMxn.toFixed(2)} MXN / ${coinsPerRide} monedas)`,
           },
         });
 

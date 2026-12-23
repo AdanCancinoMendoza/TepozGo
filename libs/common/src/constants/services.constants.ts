@@ -40,6 +40,7 @@ export const DRIVERS_PATTERNS = {
   UPDATE_DOCUMENTS: 'drivers.update_documents',
   UPDATE_PHOTOS: 'drivers.update_photos',
   UPDATE_RATES: 'drivers.update_rates',
+  GET_HISTORY_INSIGHTS: 'drivers.get_history_insights',
 } as const;
 
 export const GEO_PATTERNS = {

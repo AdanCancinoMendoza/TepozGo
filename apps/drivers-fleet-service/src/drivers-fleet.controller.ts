@@ -107,4 +107,9 @@ export class DriversFleetController {
     const { userId, ...dto } = data;
     return this.service.updateDriverRates(userId, dto);
   }
+
+  @MessagePattern(DRIVERS_PATTERNS.GET_HISTORY_INSIGHTS)
+  getHistoryInsights(@Payload() data: { userId: string; period?: string }) {
+    return this.service.getHistoryInsights(data.userId, data.period || 'week');
+  }
 }
