@@ -12,6 +12,7 @@ import {
 } from '@nestjs/common';
 import { ClientProxy } from '@nestjs/microservices';
 import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
+import { Throttle } from '@nestjs/throttler';
 import { RideStatus, UserRole } from '@prisma/client';
 import {
   AuthenticatedUser,
@@ -46,6 +47,7 @@ export class DriverAppController {
   ) {}
 
   @Post('register')
+  @Throttle({ default: { limit: 5, ttl: 60000 } })
   registerDriverAccount(@Body() dto: RegisterDriverAccountDto) {
     return sendRpc(this.driversClient, DRIVERS_PATTERNS.REGISTER_DRIVER_ACCOUNT, dto);
   }

@@ -1,6 +1,7 @@
 import { Body, Controller, Get, Inject, Post, UseGuards } from '@nestjs/common';
 import { ClientProxy } from '@nestjs/microservices';
 import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
+import { Throttle } from '@nestjs/throttler';
 import {
   AUTH_PATTERNS,
   AuthenticatedUser,
@@ -25,31 +26,37 @@ export class AuthController {
   ) {}
 
   @Post('google')
+  @Throttle({ default: { limit: 10, ttl: 60000 } })
   googleLogin(@Body() dto: GoogleLoginDto) {
     return sendRpc(this.authClient, AUTH_PATTERNS.GOOGLE_LOGIN, dto);
   }
 
   @Post('phone/send-otp')
+  @Throttle({ default: { limit: 4, ttl: 60000 } })
   sendOtp(@Body() dto: SendOtpDto) {
     return sendRpc(this.authClient, AUTH_PATTERNS.SEND_OTP, dto);
   }
 
   @Post('phone/verify-otp')
+  @Throttle({ default: { limit: 8, ttl: 60000 } })
   verifyOtp(@Body() dto: VerifyOtpDto) {
     return sendRpc(this.authClient, AUTH_PATTERNS.VERIFY_OTP, dto);
   }
 
   @Post('register')
+  @Throttle({ default: { limit: 5, ttl: 60000 } })
   register(@Body() dto: RegisterUserDto) {
     return sendRpc(this.authClient, AUTH_PATTERNS.REGISTER, dto);
   }
 
   @Post('login')
+  @Throttle({ default: { limit: 8, ttl: 60000 } })
   login(@Body() dto: LoginUserDto) {
     return sendRpc(this.authClient, AUTH_PATTERNS.LOGIN, dto);
   }
 
   @Post('refresh')
+  @Throttle({ default: { limit: 20, ttl: 60000 } })
   refresh(@Body() dto: RefreshTokenDto) {
     return sendRpc(this.authClient, AUTH_PATTERNS.REFRESH, dto);
   }
