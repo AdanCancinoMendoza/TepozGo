@@ -1,5 +1,6 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { PaymentMethod, RideStatus } from '@prisma/client';
+import { Type } from 'class-transformer';
 import {
   IsArray,
   IsEnum,
@@ -59,6 +60,14 @@ export class CreateRideDto {
   @IsOptional()
   @IsEnum(PaymentMethod)
   paymentMethod?: PaymentMethod = PaymentMethod.CASH;
+
+  @ApiPropertyOptional({ example: 2, minimum: 1, maximum: 4, default: 1, description: 'Cantidad de pasajeros/asientos solicitados (1 a 4)' })
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  @Max(4)
+  passengerCount?: number = 1;
 }
 
 export class CreateRideOfferDto {

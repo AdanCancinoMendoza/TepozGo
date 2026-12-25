@@ -72,6 +72,7 @@ export class RidesBiddingService {
     }
 
     const pinCode = String(randomInt(1000, 9999));
+    const passengerCount = Math.max(1, Math.min(4, Math.round(Number(dto.passengerCount ?? 1))));
 
     const ride = await this.prisma.ride.create({
       data: {
@@ -85,6 +86,7 @@ export class RidesBiddingService {
         destLng: dto.destLng,
         distanceKm,
         suggestedFareMxn,
+        passengerCount,
         paymentMethod: dto.paymentMethod ?? PaymentMethod.CASH,
         pinCode,
         status: RideStatus.SEARCHING,
@@ -115,6 +117,7 @@ export class RidesBiddingService {
       destLat: ride.destLat,
       destLng: ride.destLng,
       suggestedFareMxn: Number(ride.suggestedFareMxn),
+      passengerCount: ride.passengerCount ?? 1,
       distanceKm: ride.distanceKm !== null ? Number(ride.distanceKm) : 0,
       zoneId: matchedZone?.id ?? null,
       zoneName: matchedZone?.name ?? null,
@@ -158,6 +161,7 @@ export class RidesBiddingService {
       pickupAddress: ride.pickupAddress,
       destAddress: ride.destAddress ?? '',
       suggestedFareMxn: Number(ride.suggestedFareMxn),
+      passengerCount: ride.passengerCount ?? 1,
       isExpress,
       driverIds: nearbyDriverIds,
     });
@@ -240,6 +244,7 @@ export class RidesBiddingService {
           destLng: ride.destLng,
           suggestedFareMxn: baseSuggested + pickupSurchargeMxn,
           pickupSurchargeMxn,
+          passengerCount: ride.passengerCount ?? 1,
           zoneId: zone?.id ?? null,
           zoneName: zone?.name ?? null,
           pickupSurchargeEnabled: zone?.pickupSurchargeEnabled ?? false,

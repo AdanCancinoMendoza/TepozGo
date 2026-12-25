@@ -164,6 +164,7 @@ model Driver {
   baseFareMxn        Decimal                                @default(35) @map("base_fare_mxn") @db.Decimal(10, 2)
   rateUnit           String                                 @default("KM") @map("rate_unit") @db.VarChar(16)
   pricePerUnitMxn    Decimal                                @default(12) @map("price_per_unit_mxn") @db.Decimal(10, 2)
+  extraPassengerFeeMxn Decimal                              @default(0) @map("extra_passenger_fee_mxn") @db.Decimal(10, 2)
   zoneId             String?                                @map("zone_id") @db.Uuid
   homeLocality       String?                                @map("home_locality") @db.VarChar(100)
   currentLat        Float?                                 @map("current_lat")
@@ -236,6 +237,7 @@ model Ride {
   distanceKm       Decimal?                               @map("distance_km") @db.Decimal(8, 2)
   suggestedFareMxn Decimal                                @map("suggested_fare_mxn") @db.Decimal(10, 2)
   agreedFareMxn    Decimal?                               @map("agreed_fare_mxn") @db.Decimal(10, 2)
+  passengerCount   Int                                    @default(1) @map("passenger_count")
   paymentMethod    PaymentMethod                          @default(CASH) @map("payment_method")
   pinCode          String                                 @map("pin_code") @db.Char(4)
   status           RideStatus                             @default(SEARCHING)

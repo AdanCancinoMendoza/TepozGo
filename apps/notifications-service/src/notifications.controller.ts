@@ -18,20 +18,24 @@ export class NotificationsController {
       pickupAddress: string;
       destAddress?: string;
       suggestedFareMxn: number;
+      passengerCount?: number;
       isExpress?: boolean;
       driverIds?: string[];
     },
   ) {
+    const seats = Math.max(1, Math.min(4, Math.round(Number(data.passengerCount ?? 1))));
+    const seatsTag = seats === 4 ? ' · 4 personas (3+1)' : seats > 1 ? ` · ${seats} personas` : '';
     const title = data.isExpress
       ? '⚡ ¡Taxi Exprés solicitado!'
       : '🚕 Nueva solicitud de viaje';
     const body = data.isExpress
-      ? `${data.passengerName} pide Taxi Exprés en ${data.pickupAddress}. Envía tu oferta ahora.`
-      : `${data.passengerName} en ${data.pickupAddress} (sugerido $${data.suggestedFareMxn} MXN).`;
+      ? `${data.passengerName} pide Taxi Exprés${seatsTag} en ${data.pickupAddress}. Envía tu oferta ahora.`
+      : `${data.passengerName}${seatsTag} en ${data.pickupAddress} (sugerido $${data.suggestedFareMxn} MXN).`;
 
     await this.service.sendPushToOnlineDrivers(data.driverIds ?? [], title, body, {
       type: NOTIFICATION_EVENTS.RIDE_REQUESTED,
       rideId: data.rideId,
+      passengerCount: String(seats),
       isExpress: data.isExpress ? 'true' : 'false',
     });
   }

@@ -299,4 +299,12 @@ export class UpdateDriverRatesDto {
   @Min(1)
   @Max(200)
   pricePerUnitMxn!: number;
+
+  @ApiPropertyOptional({ example: 10, minimum: 0, maximum: 100, default: 0, description: 'Cargo extra opcional por acompañante adicional en MXN' })
+  @IsOptional()
+  @Type(() => Number)
+  @IsNumber()
+  @Min(0)
+  @Max(100)
+  extraPassengerFeeMxn?: number = 0;
 }

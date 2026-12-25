@@ -255,6 +255,7 @@ export class DriversFleetService {
       baseFareMxn: Number(driver.baseFareMxn ?? 35),
       rateUnit: (driver.rateUnit === 'BLOCKS' ? 'BLOCKS' : 'KM') as 'KM' | 'BLOCKS',
       pricePerUnitMxn: Number(driver.pricePerUnitMxn ?? 12),
+      extraPassengerFeeMxn: Number(driver.extraPassengerFeeMxn ?? 0),
       isOnline,
       isAvailable,
       isActive: driver.user.isActive,
@@ -1004,6 +1005,10 @@ export class DriversFleetService {
     const rateUnit = dto.rateUnit === 'BLOCKS' ? 'BLOCKS' : 'KM';
     const baseFareMxn = Math.round(Number(dto.baseFareMxn) * 100) / 100;
     const pricePerUnitMxn = Math.round(Number(dto.pricePerUnitMxn) * 100) / 100;
+    const extraPassengerFeeMxn = Math.max(
+      0,
+      Math.min(100, Math.round(Number(dto.extraPassengerFeeMxn ?? 0) * 100) / 100),
+    );
 
     await this.prisma.driver.update({
       where: { id: driver.id },
@@ -1011,6 +1016,7 @@ export class DriversFleetService {
         baseFareMxn,
         rateUnit,
         pricePerUnitMxn,
+        extraPassengerFeeMxn,
       },
     });
 
