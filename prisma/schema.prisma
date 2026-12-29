@@ -434,3 +434,25 @@ model TaxiStand {
   @@index([zoneId])
   @@map("taxi_stands")
 }
+
+model SystemAppConfig {
+  id                       String   @id @default("default") @db.VarChar(32)
+  updateModalEnabled       Boolean  @default(false) @map("update_modal_enabled")
+  updateTargetApp          String   @default("ALL") @map("update_target_app") @db.VarChar(20)
+  updateTitle              String   @default("¡Nueva actualización disponible!") @map("update_title") @db.VarChar(120)
+  updateMessage            String   @default("Mejoramos el rendimiento y la seguridad de TepozGo. Actualiza ahora para disfrutar la mejor experiencia.") @map("update_message")
+  updateVersionName        String   @default("1.1.0") @map("update_version_name") @db.VarChar(30)
+  updateMinVersionCode     Int      @default(2) @map("update_min_version_code")
+  updateShowToAll          Boolean  @default(true) @map("update_show_to_all")
+  updateIsMandatory        Boolean  @default(false) @map("update_is_mandatory")
+  updatePassengerStoreUrl  String   @default("https://play.google.com/store/apps/details?id=mx.tepozgo.passenger") @map("update_passenger_store_url")
+  updateDriverStoreUrl     String   @default("https://play.google.com/store/apps/details?id=mx.tepozgo.driver") @map("update_driver_store_url")
+  maintenanceEnabled       Boolean  @default(false) @map("maintenance_enabled")
+  maintenanceTargetApp     String   @default("ALL") @map("maintenance_target_app") @db.VarChar(20)
+  maintenanceTitle         String   @default("Estamos mejorando TepozGo") @map("maintenance_title") @db.VarChar(120)
+  maintenanceMessage       String   @default("Realizamos mantenimiento temporal en nuestros servidores para ofrecerte un servicio más estable. Volvemos en unos minutos.") @map("maintenance_message")
+  maintenanceEtaLabel      String   @default("Regresamos en unos minutos") @map("maintenance_eta_label") @db.VarChar(80)
+  updatedAt                DateTime @default(now()) @updatedAt @map("updated_at")
+
+  @@map("system_app_config")
+}

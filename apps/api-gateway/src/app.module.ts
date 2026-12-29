@@ -19,6 +19,7 @@ import { HealthController } from './controllers/health.controller';
 import { LegalController } from './controllers/legal.controller';
 import { RidesController } from './controllers/rides.controller';
 import { SpotsController } from './controllers/spots.controller';
+import { SystemController } from './controllers/system.controller';
 import { TrackController } from './controllers/track.controller';
 import { UsersController } from './controllers/users.controller';
 import { ZonesController } from './controllers/zones.controller';
@@ -79,6 +80,7 @@ const embeddedCoreModules =
     DriversController,
     GeoController,
     SpotsController,
+    SystemController,
     TrackController,
     ZonesController,
     RidesController,
