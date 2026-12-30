@@ -315,22 +315,6 @@ export class RidesBiddingService {
       );
     }
 
-    const existingPendingOffer = await this.prisma.rideOffer.findFirst({
-      where: {
-        rideId: payload.rideId,
-        driverId: driver.id,
-        status: OfferStatus.PENDING,
-        expiresAt: { gt: new Date() },
-      },
-      select: { id: true },
-    });
-    if (existingPendingOffer) {
-      throwRpcHttpError(
-        HttpStatus.CONFLICT,
-        'Ya tienes una oferta pendiente activa para esta solicitud',
-      );
-    }
-
     const ride = await this.prisma.ride.findUnique({ where: { id: payload.rideId } });
     if (!ride) {
       throwRpcHttpError(HttpStatus.NOT_FOUND, 'Solicitud de viaje no encontrada');
@@ -340,7 +324,40 @@ export class RidesBiddingService {
       throwRpcHttpError(HttpStatus.CONFLICT, 'Esta solicitud ya no acepta ofertas');
     }
 
-    if (!Number.isFinite(payload.offeredPriceMxn) || payload.offeredPriceMxn < 1) {
+    const isExpressWithoutDest = ride.destLat === null || ride.destLng === null;
+
+    const existingPendingOffer = await this.prisma.rideOffer.findFirst({
+      where: {
+        rideId: payload.rideId,
+        driverId: driver.id,
+        status: OfferStatus.PENDING,
+        expiresAt: { gt: new Date() },
+      },
+      select: { id: true, offeredPriceMxn: true },
+    });
+    if (existingPendingOffer) {
+      // Si antes solo atendió un Taxi Exprés ($0) y el pasajero ya definió destino en el mapa, expirar la señal $0 y permitir cotizar
+      if (!isExpressWithoutDest && Number(existingPendingOffer.offeredPriceMxn) <= 0 && payload.offeredPriceMxn >= 1) {
+        await this.prisma.rideOffer.update({
+          where: { id: existingPendingOffer.id },
+          data: { status: OfferStatus.EXPIRED },
+        });
+      } else {
+        throwRpcHttpError(
+          HttpStatus.CONFLICT,
+          'Ya tienes una oferta pendiente activa para esta solicitud',
+        );
+      }
+    }
+
+    if (!Number.isFinite(payload.offeredPriceMxn)) {
+      throwRpcHttpError(HttpStatus.BAD_REQUEST, 'Ingresa una oferta válida');
+    }
+    if (isExpressWithoutDest) {
+      if (payload.offeredPriceMxn < 0) {
+        throwRpcHttpError(HttpStatus.BAD_REQUEST, 'La oferta no puede ser negativa');
+      }
+    } else if (payload.offeredPriceMxn < 1) {
       throwRpcHttpError(HttpStatus.BAD_REQUEST, 'Ingresa una oferta válida mayor a $0 MXN');
     }
 
@@ -353,7 +370,9 @@ export class RidesBiddingService {
         driverId: driver.id,
         offeredPriceMxn: payload.offeredPriceMxn,
         etaMinutes: payload.etaMinutes,
-        note: payload.note,
+        note:
+          payload.note ||
+          (payload.offeredPriceMxn <= 0 ? 'Atiendo tu llamado de Taxi Exprés' : undefined),
         status: OfferStatus.PENDING,
         expiresAt,
       },
@@ -577,6 +596,7 @@ export class RidesBiddingService {
     }
 
     const distanceKm = calculateHaversineKm(ride.pickupLat, ride.pickupLng, dto.destLat, dto.destLng);
+    const fareRef = calculateFairFare(distanceKm);
 
     const updated = await this.prisma.ride.update({
       where: { id: rideId },
@@ -585,8 +605,69 @@ export class RidesBiddingService {
         destLat: dto.destLat,
         destLng: dto.destLng,
         distanceKm,
+        ...(ride.status === RideStatus.SEARCHING
+          ? { suggestedFareMxn: fareRef.suggestedFareMxn }
+          : {}),
+      },
+      include: {
+        passenger: { select: { name: true, phone: true, ratingAvg: true } },
       },
     });
+
+    // Si estaba en SEARCHING (flujo Taxi Exprés donde el pasajero ahora marcó destino en el mapa),
+    // expirar las señales de atención sin precio ($0) y notificar a los taxistas para que envíen su cotización real.
+    if (ride.status === RideStatus.SEARCHING) {
+      const expressAttends = await this.prisma.rideOffer.findMany({
+        where: {
+          rideId,
+          status: OfferStatus.PENDING,
+          offeredPriceMxn: { lte: 0 },
+        },
+        select: { id: true, driverId: true },
+      });
+
+      if (expressAttends.length > 0) {
+        await this.prisma.rideOffer.updateMany({
+          where: { id: { in: expressAttends.map((o) => o.id) } },
+          data: { status: OfferStatus.EXPIRED },
+        });
+      }
+
+      const updatedRequestPayload = {
+        rideId: updated.id,
+        id: updated.id,
+        passengerId: updated.passengerId,
+        passengerName: updated.passenger.name,
+        passengerPhone: updated.passenger.phone,
+        passengerRatingAvg: updated.passenger.ratingAvg,
+        pickupAddress: updated.pickupAddress,
+        pickupReference: updated.pickupReference,
+        pickupLat: updated.pickupLat,
+        pickupLng: updated.pickupLng,
+        destAddress: updated.destAddress,
+        destLat: updated.destLat,
+        destLng: updated.destLng,
+        distanceKm: updated.distanceKm,
+        suggestedFareMxn: Number(updated.suggestedFareMxn),
+        passengerCount: updated.passengerCount ?? 1,
+        paymentMethod: updated.paymentMethod,
+        createdAt: updated.createdAt,
+        destinationUpdated: true,
+      };
+
+      const targetRooms = new Set<string>([SOCKET_ROOMS.driversOnline()]);
+      expressAttends.forEach((o) => targetRooms.add(SOCKET_ROOMS.driver(o.driverId)));
+
+      await Promise.all(
+        Array.from(targetRooms).map((room) =>
+          this.redis.publishRealtime(REALTIME_CHANNEL, {
+            room,
+            event: SOCKET_EVENTS.RIDE_NEW_REQUEST,
+            data: updatedRequestPayload,
+          }),
+        ),
+      );
+    }
 
     await this.redis.publishRealtime(REALTIME_CHANNEL, {
       room: SOCKET_ROOMS.ride(rideId),

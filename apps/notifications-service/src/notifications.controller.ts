@@ -52,10 +52,18 @@ export class NotificationsController {
       etaMinutes: number;
     },
   ) {
+    const title =
+      data.offeredPriceMxn <= 0
+        ? '¡Un taxista atendió tu Taxi Exprés!'
+        : `Nueva oferta de $${data.offeredPriceMxn} MXN`;
+    const body =
+      data.offeredPriceMxn <= 0
+        ? `${data.driverName} (${data.taxiNumber}, ~${data.etaMinutes} min) retomó tu solicitud. Elige cómo continuar.`
+        : `${data.driverName} (${data.taxiNumber}) llega en ~${data.etaMinutes} min.`;
     await this.service.sendPushToUser(
       data.passengerId,
-      `Nueva oferta de $${data.offeredPriceMxn} MXN`,
-      `${data.driverName} (${data.taxiNumber}) llega en ~${data.etaMinutes} min.`,
+      title,
+      body,
       { type: NOTIFICATION_EVENTS.OFFER_CREATED, rideId: data.rideId },
     );
   }
@@ -71,9 +79,13 @@ export class NotificationsController {
       agreedFareMxn: number;
     },
   ) {
+    const title =
+      data.agreedFareMxn <= 0
+        ? '¡Taxi Exprés confirmado! (Tarifa al abordar)'
+        : `¡Oferta aceptada! ($${data.agreedFareMxn} MXN)`;
     await this.service.sendPushToDriver(
       data.driverId,
-      `¡Oferta aceptada! ($${data.agreedFareMxn} MXN)`,
+      title,
       `${data.passengerName} te eligió. Dirígete a ${data.pickupAddress}.`,
       { type: NOTIFICATION_EVENTS.OFFER_ACCEPTED, rideId: data.rideId },
     );

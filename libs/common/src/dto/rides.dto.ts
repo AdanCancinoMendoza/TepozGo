@@ -71,9 +71,9 @@ export class CreateRideDto {
 }
 
 export class CreateRideOfferDto {
-  @ApiProperty({ example: 75, description: 'Oferta libre del conductor en MXN (puede ser menor o mayor sin tope)' })
+  @ApiProperty({ example: 75, description: 'Oferta libre del conductor en MXN (0 = atender Taxi Exprés sin precio previo)' })
   @IsNumber()
-  @Min(1)
+  @Min(0)
   offeredPriceMxn!: number;
 
   @ApiProperty({ example: 4 })
